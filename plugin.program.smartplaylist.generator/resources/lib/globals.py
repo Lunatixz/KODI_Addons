@@ -60,8 +60,12 @@ PROMPT_DELAY        = 4000 #msecs
 RUNNING_TIMEOUT     = 900  #secs, stale build lock expiry
 DTFORMAT            = '%Y-%m-%d %I:%M %p'
 
+def is_debug():
+    return REAL_SETTINGS.getSetting('Debug_Enable') == 'true'
+
+
 def log(event, level=xbmc.LOGDEBUG):
-    if REAL_SETTINGS.getSetting('Debug_Enable') == 'true' or level >= 3:
+    if is_debug() or level >= 3:
         if level >= 3: event = '%s\n%s'%(event, traceback.format_exc())
         event = redact(event)
         event = '%s-%s-%s'%(ADDON_ID, ADDON_VERSION, event)
@@ -128,8 +132,8 @@ def strpTime(datestring, format=DTFORMAT):
     except:           return datetime.datetime.now()
            
 class ThreadPool:
-    CPUCount    = 4
-    ThreadCount = CPUCount*8
+    CPUCount    = min(4, os.cpu_count() or 2)
+    ThreadCount = max(2, CPUCount)
     
     def __init__(self):
         self.log("__init__, ThreadPool Threads = %s, CPU's = %s"%(self.ThreadCount, self.CPUCount))

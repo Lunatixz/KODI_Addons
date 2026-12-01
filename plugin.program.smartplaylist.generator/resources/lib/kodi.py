@@ -23,6 +23,7 @@ class Kodi:
     hasPseudoTV = xbmc.getCondVisibility('System.HasAddon(plugin.video.pseudotv.live)')
     
     def __init__(self, cache=None):
+        self._lib_cache = {}
         if cache is None: self.cache = SimpleCache()
         else:
             self.cache = cache
@@ -245,27 +246,37 @@ class Kodi:
         else:                             return pvalue
             
     
-    @cacheit()
+    def _jsonrpc(self, payload):
+        try:
+            return json.loads(xbmc.executeJSONRPC(json.dumps(payload)) or '{}').get('result', {})
+        except Exception as e:
+            self.log('_jsonrpc failed: %s'%(e), xbmc.LOGERROR)
+            return {}
+
+
     def get_kodi_movies(self):
-        return json.loads(xbmc.executeJSONRPC(json.dumps({"jsonrpc":"2.0","id":"test","method":"VideoLibrary.GetMovies","params":{"properties":["title","genre","year","tagline","playcount","studio","file","thumbnail","uniqueid","imdbnumber","runtime","mpaa"]}}))).get('result', {}).get('movies', [])
+        if 'movies' not in self._lib_cache:
+            self._lib_cache['movies'] = self._jsonrpc({"jsonrpc":"2.0","id":"test","method":"VideoLibrary.GetMovies","params":{"properties":["title","year","uniqueid"]}}).get('movies', [])
+        return self._lib_cache['movies']
 
 
-    @cacheit()
     def get_kodi_tvshows(self):
-        return json.loads(xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0", "id": "test", "method": "VideoLibrary.GetTVShows", "params": {"properties": ["title", "genre", "year", "playcount", "studio", "file", "thumbnail","uniqueid", "imdbnumber", "mpaa"]}}))).get('result', {}).get('tvshows', [])
+        if 'tvshows' not in self._lib_cache:
+            self._lib_cache['tvshows'] = self._jsonrpc({"jsonrpc": "2.0", "id": "test", "method": "VideoLibrary.GetTVShows", "params": {"properties": ["title", "year", "uniqueid"]}}).get('tvshows', [])
+        return self._lib_cache['tvshows']
 
 
-    @cacheit()
     def get_kodi_episodes(self, tvshowid=None, season=None):
-        if tvshowid is None: return json.loads(xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0", "id": "test", "method": "VideoLibrary.GetEpisodes", "params": {"properties": ["title", "genre", "firstaired", "season", "episode", "showtitle", "studio", "file", "thumbnail","uniqueid", "tvshowid", "runtime", "rating"]}}))).get('result', {}).get('episodes', [])
-        return json.loads(xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0", "id": "test", "method": "VideoLibrary.GetEpisodes", "params": {"tvshowid": tvshowid, "season":season, "properties": ["title", "genre", "firstaired", "season", "episode", "showtitle", "studio", "file", "thumbnail","uniqueid", "tvshowid", "runtime", "rating"], "sort":{"ignorearticle":True,"method":"episode","order":"ascending","useartistsortname":True}}}))).get('result', {}).get('episodes', [])
+        key = ('episodes', tvshowid, season)
+        if key not in self._lib_cache:
+            if tvshowid is None:
+                self._lib_cache[key] = self._jsonrpc({"jsonrpc": "2.0", "id": "test", "method": "VideoLibrary.GetEpisodes", "params": {"properties": ["title", "season", "episode", "showtitle", "file", "uniqueid"]}}).get('episodes', [])
+            else:
+                self._lib_cache[key] = self._jsonrpc({"jsonrpc": "2.0", "id": "test", "method": "VideoLibrary.GetEpisodes", "params": {"tvshowid": tvshowid, "season":season, "properties": ["title", "season", "episode", "showtitle", "file", "uniqueid"], "sort":{"ignorearticle":True,"method":"episode","order":"ascending","useartistsortname":True}}}).get('episodes', [])
+        return self._lib_cache[key]
 
 
-    @cacheit()
     def get_kodi_seasons(self, kodi_item, list_item):
-        def __match(kodi_item, list_item):
-            for key in (list(list_item.get('uniqueid',{}).keys())):
-                if list_item.get('uniqueid',{}).get(key) == kodi_item.get('uniqueid',{}).get(key,random.random()): return kodi_item
-        if not __match(kodi_item, list_item): return {}
-        return self.get_kodi_episodes(kodi_item.get('tvshowid'),list_item.get('season'))
+        if not kodi_item or not kodi_item.get('tvshowid'): return []
+        return self.get_kodi_episodes(kodi_item.get('tvshowid'), list_item.get('season'))
         

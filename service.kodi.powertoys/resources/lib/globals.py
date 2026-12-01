@@ -38,8 +38,14 @@ ICON                = REAL_SETTINGS.getAddonInfo('icon')
 FANART              = REAL_SETTINGS.getAddonInfo('fanart')
 LANGUAGE            = REAL_SETTINGS.getLocalizedString
 
+_DEBUG_ENABLED = REAL_SETTINGS.getSettingBool('Enable_Debugging')
+
+def refreshDebugSetting():
+    global _DEBUG_ENABLED
+    _DEBUG_ENABLED = REAL_SETTINGS.getSettingBool('Enable_Debugging')
+
 def log(msg, level=xbmc.LOGDEBUG):
-    if not REAL_SETTINGS.getSettingBool('Enable_Debugging') and level != xbmc.LOGERROR: return
+    if not _DEBUG_ENABLED and level != xbmc.LOGERROR: return
     if level == xbmc.LOGERROR: msg = '%s, %s'%(msg,traceback.format_exc())
     xbmc.log('%s-%s-%s'%(ADDON_ID,ADDON_VERSION,str(msg)),level)
     

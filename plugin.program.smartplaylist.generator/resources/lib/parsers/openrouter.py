@@ -78,6 +78,7 @@ class OpenRouter:
 
     def __init__(self, cache=None):
         self.monitor = MONITOR()
+        self.session = getattr(requests, 'Session', lambda: requests)()
         if cache is None: self.cache = SimpleCache()
         else:
             self.cache = cache
@@ -125,7 +126,7 @@ class OpenRouter:
 
         def _call():
             try:
-                response = requests.post('https://openrouter.ai/api/v1/chat/completions', headers=self._headers(), json=payload, timeout=(5, timeout))
+                response = getattr(self, 'session', requests).post('https://openrouter.ai/api/v1/chat/completions', headers=self._headers(), json=payload, timeout=(5, timeout))
                 if response.status_code == 200: result['data'] = response.json()
                 else:
                     self.log('_request, failed! %s'%(response.status_code), xbmc.LOGERROR)
@@ -134,7 +135,11 @@ class OpenRouter:
 
         thread = threading.Thread(target=_call, daemon=True)
         thread.start()
-        thread.join(timeout + 10)
+        deadline = time.time() + timeout + 10
+        while thread.is_alive() and time.time() < deadline:
+            if getattr(self, 'monitor', None) and self.monitor.abortRequested():
+                return {}
+            thread.join(0.5)
         if thread.is_alive():
             self.log('_request, timed out after %s secs'%(timeout + 10), xbmc.LOGERROR)
             return {}
@@ -177,6 +182,8 @@ class OpenRouter:
         # Try the user's configured model, then roll through the free list
         # (capped so a bad run can't block the build lock for minutes).
         for model in self._model_chain()[:MAX_ROLL]:
+            if getattr(self, 'monitor', None) and self.monitor.abortRequested():
+                break
             payload = { 'model': model, 'temperature': temperature, 'messages': messages,
                         'provider': { 'allow_fallbacks': True, 'require_parameters': True, 'data_collection': 'deny' }}
             response = self._request(payload)

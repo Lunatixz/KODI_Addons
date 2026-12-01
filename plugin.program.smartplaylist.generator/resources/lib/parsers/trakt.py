@@ -24,6 +24,7 @@ class Trakt:
 
     def __init__(self, cache=None):
         self.monitor = MONITOR()
+        self.session = getattr(requests, 'Session', lambda: requests)()
         if cache is None: self.cache = SimpleCache()
         else:
             self.cache = cache
@@ -73,6 +74,10 @@ class Trakt:
         return 'user', list_id
 
 
+    def _http(self):
+        return getattr(self, 'session', requests)
+
+
     def _fetch_paginated(self, url, headers, params=None):
         items = []
         page = 1
@@ -81,7 +86,7 @@ class Trakt:
             p = {'page': page, 'limit': limit}
             if params: p.update(params)
             try:
-                response = requests.get(url, headers=headers, params=p, timeout=15)
+                response = self._http().get(url, headers=headers, params=p, timeout=15)
             except Exception as e:
                 self.log('_fetch_paginated, request failed! %s %s'%(url, e), xbmc.LOGERROR)
                 break
@@ -130,7 +135,7 @@ class Trakt:
         if self.allow_community:
             try:
                 url = "https://api.trakt.tv/lists/popular/personal"
-                response = requests.get(url, headers=headers, params={'limit': 25}, timeout=15)
+                response = self._http().get(url, headers=headers, params={'limit': 25}, timeout=15)
                 if response.status_code == 200:
                     for item in response.json():
                         lst = item.get('list', item)
@@ -148,7 +153,7 @@ class Trakt:
             # 3) Trending personal lists
             try:
                 url = "https://api.trakt.tv/lists/trending/personal"
-                response = requests.get(url, headers=headers, params={'limit': 25}, timeout=15)
+                response = self._http().get(url, headers=headers, params={'limit': 25}, timeout=15)
                 if response.status_code == 200:
                     for item in response.json():
                         lst = item.get('list', item)
@@ -215,7 +220,7 @@ class Trakt:
             while not self.monitor.abortRequested():
                 params   = {'page': page, 'limit': limit}
                 try:
-                    response = requests.get(url, headers=headers, params=params, timeout=15)
+                    response = self._http().get(url, headers=headers, params=params, timeout=15)
                 except Exception as e:
                     self.log('get_trakt_person, request failed! %s'%(e), xbmc.LOGERROR)
                     break

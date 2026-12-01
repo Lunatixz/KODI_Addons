@@ -76,8 +76,8 @@ class SPGenerator:
         
         
     def build_lists(self, source, lists):
-        def __buildMenu(item): return self.kodi.buildMenuListItem(item.get('name'),item.get('description'),item.get('icon',ICON),url=item.get('id'))
-        with self.kodi.busy_dialog(): listitems = poolit(__buildMenu)(lists)
+        with self.kodi.busy_dialog():
+            listitems = [self.kodi.buildMenuListItem(item.get('name'), item.get('description'), item.get('icon', ICON), url=item.get('id'), oscreen=True) for item in lists]
         selects = self.kodi.selectDialog(listitems,header='%s %s'%(source,ADDON_NAME),preselect=self.kodi.findItemsInLST(listitems, self.kodi.getCacheSetting('%s.%s'%(ADDON_ID,source)), item_key='getPath', val_key='id'),)
         if not selects is None: self.log('build_lists, source = %s, saving = %s'%(source,self.kodi.setCacheSetting('%s.%s'%(ADDON_ID,source),[{'name':listitems[select].getLabel(),'id':listitems[select].getPath(),'icon':listitems[select].getArt('icon')} for select in selects])))
         
@@ -135,13 +135,11 @@ class SPGenerator:
                     eps.setdefault((self._norm(kodi_item.get('showtitle')), str(kodi_item.get('season') or ''), str(kodi_item.get('episode') or '')), kodi_item)
             self.msg = '%s %s'%(LANGUAGE(32022),type.title().replace('Tvshows','TV Shows'))
             if self.dia: self.dia = self.kodi.progressBGDialog(self.pct, self.dia, self.msg)
-            # Collect ordered results from poolit so API item order is preserved
-            # and shared state is never mutated from worker threads.
-            if type == 'seasons':
-                matched_groups = poolit(__match)(list_items, **{'type':type,'index':index,'titles':titles,'eps':eps,'by_title':by_title})
-            else:
-                matched_groups = [__match(item, type=type, index=index, titles=titles, eps=eps, by_title=by_title) for item in list_items]
-            for group in matched_groups:
+            # Sequential matching preserves API order, avoids Kodi SQLite DB locks,
+            # and yields briefly on large lists so UI/playback threads stay responsive.
+            for idx, item in enumerate(list_items):
+                if idx and idx % 200 == 0: time.sleep(0.001)
+                group = __match(item, type=type, index=index, titles=titles, eps=eps, by_title=by_title)
                 if group: matches.setdefault(type, []).extend(group)
         return matches
 
@@ -187,37 +185,44 @@ class SPGenerator:
                             list_items = [{'name':item.get('name'),'id':item.get('id'),'icon':item.get('icon',ICON)} for item in module.get_lists()]
                             self.kodi.setCacheSetting('%s.%s'%(ADDON_ID,source), list_items)
                         if len(list_items) > 0:
+                            show_ui = not auto and not self.kodi.getInfoBool('Playing', 'Player')
                             self.pct = 0
-                            self.dia = self.kodi.progressBGDialog(self.pct)
-                            for idx, list_item in enumerate(list_items):
-                                list_id  = list_item.get('id')
-                                build_key = '%s.%s'%(source, list_id)
-                                if auto:
-                                    last = self._build_times.get(build_key, 0)
-                                    if last and (time.time() - last) < REAL_SETTINGS.getSettingInt('Run_Every_Hours')*3600 and self._playlists_exist(list_item.get('name')):
-                                        self.log('run, skipping %s, last built %s'%(list_item.get('name'),datetime.datetime.fromtimestamp(last).strftime(DTFORMAT)))
-                                        continue
-                                self.pct = int((idx+1)*100//len(list_items))
-                                self.dia = self.kodi.progressBGDialog(self.pct, self.dia, message='%s:\n%s'%(ADDON_NAME,list_item.get('name')))
-                                tmlLST = dict(module.get_list_items(list_id) or {})
-                                persons = tmlLST.pop('persons', [])
-                                self.log("run, get_list_items\n%s"%(tmlLST))
-                                matches = self.match_items(tmlLST, by_title=getattr(module, 'match_mode', '') == 'title')
-                                self.xsp.create(list_item.get('name'), matches, uid='%s.%s'%(source,list_id))
-                                for person in persons: self.build_person(module, person)
-                                if matches:
-                                    self._build_times[build_key] = time.time()
-                                    self._save_build_times()
-                                REAL_SETTINGS.setSetting('Build_%s'%(source),datetime.datetime.fromtimestamp(time.time()).strftime(DTFORMAT))
-                            self.dia = self.kodi.progressBGDialog(100, self.dia)
-                            self.kodi.executebuiltin('Container.Refresh')
+                            self.dia = self.kodi.progressBGDialog(self.pct) if show_ui else None
+                            dirty = False
+                            try:
+                                for idx, list_item in enumerate(list_items):
+                                    list_id  = list_item.get('id')
+                                    build_key = '%s.%s'%(source, list_id)
+                                    if auto:
+                                        last = self._build_times.get(build_key, 0)
+                                        if last and (time.time() - last) < REAL_SETTINGS.getSettingInt('Run_Every_Hours')*3600 and self._playlists_exist(list_item.get('name')):
+                                            self.log('run, skipping %s, last built %s'%(list_item.get('name'),datetime.datetime.fromtimestamp(last).strftime(DTFORMAT)))
+                                            continue
+                                    if show_ui:
+                                        self.pct = int((idx+1)*100//len(list_items))
+                                        self.dia = self.kodi.progressBGDialog(self.pct, self.dia, message='%s:\n%s'%(ADDON_NAME,list_item.get('name')))
+                                    tmlLST = dict(module.get_list_items(list_id) or {})
+                                    persons = tmlLST.pop('persons', [])
+                                    self.log("run, get_list_items types = %s"%(list(tmlLST.keys())))
+                                    matches = self.match_items(tmlLST, by_title=getattr(module, 'match_mode', '') == 'title')
+                                    self.xsp.create(list_item.get('name'), matches, uid='%s.%s'%(source,list_id))
+                                    for person in persons: self.build_person(module, person)
+                                    if matches:
+                                        self._build_times[build_key] = time.time()
+                                        dirty = True
+                                    REAL_SETTINGS.setSetting('Build_%s'%(source),datetime.datetime.fromtimestamp(time.time()).strftime(DTFORMAT))
+                            finally:
+                                if dirty: self._save_build_times()
+                                if self.dia: self.dia = self.kodi.progressBGDialog(100, self.dia)
+                            if show_ui: self.kodi.executebuiltin('Container.Refresh')
                         else: self.kodi.notificationDialog(LANGUAGE(32023)%(source))
             else: self.kodi.notificationDialog(LANGUAGE(32025)%(ADDON_NAME))
 
         elif param == 'Run_All':
             if REAL_SETTINGS.getSettingBool('Auto_Enable'): self.auto_lists()
             for source in list(self.modules.keys()):
-                self.kodi.executebuiltin('RunScript(special://home/addons/%s/resources/lib/default.py, Build_%s_auto)'%(ADDON_ID,source), wait=True)
+                if REAL_SETTINGS.getSettingBool('Enable_%s'%(source)):
+                    self.run('Build_%s_auto'%(source))
             REAL_SETTINGS.setSetting('Last_Update',datetime.datetime.fromtimestamp(time.time()).strftime(DTFORMAT))
         elif self.kodi.yesnoDialog('%s?'%(LANGUAGE(32110))):
             self.kodi.executebuiltin('RunScript(special://home/addons/%s/resources/lib/default.py, Run_All)'%(ADDON_ID))

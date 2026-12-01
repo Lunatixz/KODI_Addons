@@ -97,9 +97,7 @@ class Player(xbmc.Player):
 
     def getPlayerItem(self):
         try: return self.getPlayingItem()
-        except:
-            if self.isPlaying(): return self.getPlayerItem()
-            else:                return xbmcgui.ListItem()
+        except Exception: return xbmcgui.ListItem()
 
     def getPlayerTime(self):
         try:    return (self.getTimeLabel('Duration') or self.getTotalTime())
@@ -125,6 +123,9 @@ class Monitor(xbmc.Monitor):
         
     def log(self, msg, level=xbmc.LOGDEBUG):
         log('%s: %s'%(self.__class__.__name__,msg),level)
+
+    def onSettingsChanged(self):
+        refreshDebugSetting()
 
     def _toastIfPlaying(self):
         # queued context work waits silently in the queue otherwise - say so up front
@@ -512,7 +513,10 @@ class SyncManager:
 
     def _sweep_loop(self):
         while not self._sweeper_stop.is_set() and not (self.service and self.service.monitor.abortRequested()):
-            if self._sweeper_stop.wait(15): break
+            wait_s = 15 if self._entries else 30
+            if self._sweeper_stop.wait(wait_s): break
+            if not self._entries:
+                continue
             try:
                 if REAL_SETTINGS.getSettingBool('Sync_Enabled'):
                     self._sweep()
@@ -762,6 +766,7 @@ class Service(object):
         self._nextRun = {}           # in-memory schedule cache so _chkUpdate avoids SQLite hits every 5s
         self._lastContainerRefresh = 0
         self._pendingLocalRefresh = False
+        self._sourceCache = {}       # root_share -> (ts, up) to avoid redundant SMB/NFS stats
 
     def __del__(self):
         self._save()
@@ -800,11 +805,13 @@ class Service(object):
             startWebServer(self)
         try:
             while not self.monitor.abortRequested():
-                if    self.monitor.waitForAbort(5.0): break
+                interval = 15.0 if self._isPlaying() else 5.0
+                if    self.monitor.waitForAbort(interval): break
                 else: self._run()
         finally:
             # always run the stop sequence, even if _run raised - every thread
             # below is a daemon, but orderly teardown also persists the outbox/tasks
+            self.queue._wake.set()
             stopWebServer()
             self.sync.stop()
             self._save()
@@ -1036,7 +1043,7 @@ class Service(object):
             items = {self._pathKey(show['file']): show for show in shows if show.get('file')}
             random.shuffle(files)
             for file in files:
-                if   self.monitor.waitForAbort(0.01): return False  # not bare return - runScraper does tv & movies
+                if   self.monitor.abortRequested(): return False  # not bare return - runScraper does tv & movies
                 elif not self._pauseWhilePlaying(): return False
                 elif file.get('filetype') != 'directory': continue
                 elif (file.get('label') or '').lower() in ('.actors', 'extrafanart', 'extrathumbs'): continue
@@ -1054,7 +1061,7 @@ class Service(object):
             items = dict([(self._pathKey(self._directoryPath(movie['file'])),movie) for movie in movies if movie.get('file')])
             random.shuffle(files)
             for file in files:
-                if   self.monitor.waitForAbort(0.01): return False
+                if   self.monitor.abortRequested(): return False
                 elif not self._pauseWhilePlaying(): return False
                 elif not self._pathKey(file.get('file')) in items:
                     self._tasks.setdefault('scrapeDirectory',set()).add(file.get('file'))
@@ -1084,7 +1091,7 @@ class Service(object):
 
         for eidx, episode in enumerate(episodes):
             percent = int((eidx / len(episodes)) * 100) if len(episodes) > 0 else 0
-            if self.monitor.waitForAbort(0.01): return False
+            if self.monitor.waitForAbort(0.05): return False
             elif not self._pauseWhilePlaying(): return False
             elif not episode: continue
             elif not xbmcvfs.exists(episode.get('file', '')):
@@ -1156,7 +1163,7 @@ class Service(object):
             self.log("cleanMovies, duplicate movies detected (%s) - %s" % (len(movies), master_copy.get('label')))
             for midx, movie in enumerate(shadow_copies):
                 percent = int((midx / len(shadow_copies)) * 100) if len(shadow_copies) > 0 else 0
-                if self.monitor.waitForAbort(0.01): return False
+                if self.monitor.waitForAbort(0.05): return False
                 elif not self._pauseWhilePlaying(): return False
                 elif not movie: continue
                 elif not xbmcvfs.exists(movie.get('file')):
@@ -1185,7 +1192,7 @@ class Service(object):
         self.log('refreshTV shows = %s, clean = %s, ignoreNFO = %s, includeEpisodes = %s, artOnly = %s'%(len(shows),clean,ignoreNFO,includeEpisodes,artOnly))
         if len(shows) > 0: random.shuffle(shows)
         for show in shows:
-            if   self.monitor.waitForAbort(0.01): return False
+            if   self.monitor.abortRequested(): return False
             elif artOnly and not self._needsRefresh(show): continue
             tid = show.get('tvshowid')
             if tid is None or int(tid) < 0: continue
@@ -1203,7 +1210,7 @@ class Service(object):
             for group in self._movieDuplicateGroups(movies):
                 self._tasks.setdefault('cleanMovies',list()).append(group)
         for movie in movies:
-            if self.monitor.waitForAbort(0.01): return False
+            if self.monitor.abortRequested(): return False
             elif artOnly and not self._needsRefresh(movie): continue
             mid = movie.get('movieid')
             if mid is None or int(mid) < 0: continue
@@ -1233,9 +1240,17 @@ class Service(object):
                 parts = path.split('/')
                 if   len(parts) >= 4: root_share = f"{parts[0]}//{parts[2]}/{parts[3]}/"
                 elif len(parts) >= 3: root_share = f"{parts[0]}//{parts[2]}/"
-                if root_share and not xbmcvfs.exists(root_share):
-                    self.log("_verifySource, Network mount root %s is offline! Aborting removal." % root_share, xbmc.LOGERROR)
-                    return False
+                if root_share:
+                    now = time.time()
+                    cached = self._sourceCache.get(root_share)
+                    if cached and now - cached[0] < 60:
+                        up = cached[1]
+                    else:
+                        up = xbmcvfs.exists(root_share)
+                        self._sourceCache[root_share] = (now, up)
+                    if not up:
+                        self.log("_verifySource, Network mount root %s is offline! Aborting removal." % root_share, xbmc.LOGERROR)
+                        return False
                 break
         return True
 
@@ -1369,12 +1384,12 @@ class Service(object):
             tv_ok    = True
             movie_ok = True
             for idx, show in enumerate(tvshows):
-                if self.monitor.waitForAbort(0.01): return False
+                if self.monitor.waitForAbort(0.05): return False
                 elif not self._pauseWhilePlaying(): return False
                 if manual: pDialog.update(int((idx / len(tvshows)) * 100) if tvshows else 0, message='Cleaning TV shows...')
                 tv_ok = self.cleanTV(show.get('tvshowid'), False) and tv_ok  # False: runClean owns the dialog
             for movie in movies:
-                if self.monitor.waitForAbort(0.01): return False
+                if self.monitor.waitForAbort(0.05): return False
                 elif not self._pauseWhilePlaying(): return False
                 if movie.get('file') and not xbmcvfs.exists(movie.get('file')):
                     self.log('cleanMovies, movie file no longer exists: %s' % movie.get('file'))

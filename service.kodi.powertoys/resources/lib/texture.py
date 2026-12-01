@@ -53,6 +53,7 @@ def prune(dry_run=True, pause_cb=None):
     removed = 0
     for idx, tex in enumerate(getTextures()):
         if pause_cb and idx % 25 == 0 and not pause_cb(): return removed
+        if idx % 50 == 49: xbmc.sleep(20)  # yield flash I/O & GIL on SoC systems
         url = (tex.get('url') or '').replace('image://', '')
         if not _isNetworkPath(url): continue
         if url in referenced: continue
@@ -73,6 +74,7 @@ def recache_missing(dry_run=True, pause_cb=None):
     removed = 0
     for idx, tex in enumerate(getTextures()):
         if pause_cb and idx % 25 == 0 and not pause_cb(): return removed
+        if idx % 50 == 49: xbmc.sleep(20)  # yield flash I/O & GIL on SoC systems
         cachedurl = tex.get('cachedurl')
         if not cachedurl: continue
         path = 'special://thumbnails/%s' % cachedurl

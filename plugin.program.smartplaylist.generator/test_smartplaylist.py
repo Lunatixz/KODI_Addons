@@ -367,6 +367,7 @@ class RunModule:
 class RunKodi(FakeKodi):
     def __init__(self):
         self.cache = {}
+    def getInfoBool(self, key, param='Library', default=False): return False
     def isRunning(self, key): return False
     @contextmanager
     def setRunning(self, key): yield
@@ -494,9 +495,37 @@ class AbortAfterFirst:
         return True
 svc = service_mod.Service.__new__(service_mod.Service)
 svc.monitor = AbortAfterFirst()
-svc.kodi = types.SimpleNamespace(executebuiltin=lambda *a, **k: svc_calls.append('RUN'))
+svc.kodi = types.SimpleNamespace(executebuiltin=lambda *a, **k: svc_calls.append('RUN'), getInfoBool=lambda *a, **k: False)
 service_mod.REAL_SETTINGS.getSettingInt = lambda k: 0
-svc._start()
+svc._start(startup_delay=0)
 assert svc_calls == [3600], svc_calls
+
+# Service defers when Kodi is playing or scanning
+svc_busy_calls = []
+svc2 = service_mod.Service.__new__(service_mod.Service)
+svc2.log = lambda *a, **k: None
+svc2.monitor = AbortAfterFirst()
+svc2.kodi = types.SimpleNamespace(
+    executebuiltin=lambda *a, **k: svc_busy_calls.append('RUN'),
+    getInfoBool=lambda key, param='Library', default=False: (param == 'Player' and key == 'Playing')
+)
+service_mod.REAL_SETTINGS.getSettingInt = lambda k: 24
+svc2._start(startup_delay=0)
+assert svc_busy_calls == [], svc_busy_calls
+
+# SoC safety: ThreadPool capped and Kodi JSON-RPC caches in-memory with minimal fields
+assert default_mod.ThreadPool.ThreadCount <= 4, default_mod.ThreadPool.ThreadCount
+import kodi as kodi_mod  # noqa: E402
+rpc_calls = []
+orig_rpc = sys.modules['xbmc'].executeJSONRPC
+sys.modules['xbmc'].executeJSONRPC = lambda payload: (rpc_calls.append(json.loads(payload)), '{"result":{"movies":[{"title":"RED","year":2010,"uniqueid":{"imdb":"tt1245526"}}]}}')[1]
+try:
+    kd = kodi_mod.Kodi(FakeCache())
+    assert len(kd.get_kodi_movies()) == 1
+    assert len(kd.get_kodi_movies()) == 1
+    assert len(rpc_calls) == 1, 'second call must hit in-memory _lib_cache'
+    assert rpc_calls[0]['params']['properties'] == ['title', 'year', 'uniqueid'], rpc_calls[0]['params']['properties']
+finally:
+    sys.modules['xbmc'].executeJSONRPC = orig_rpc
 
 print('test_smartplaylist OK')

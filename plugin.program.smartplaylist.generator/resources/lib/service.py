@@ -31,11 +31,24 @@ class Service():
         return log('%s: %s'%(self.__class__.__name__,msg),level)
         
         
-    def _start(self):
+    def _is_busy(self):
+        return (self.kodi.getInfoBool('Playing', 'Player') or
+                self.kodi.getInfoBool('IsScanningVideo', 'Library') or
+                self.kodi.getInfoBool('IsScanningMusic', 'Library'))
+
+
+    def _start(self, startup_delay=60):
+        # Let Kodi finish booting skins/services before first background run.
+        if startup_delay > 0 and self.monitor.waitForAbort(startup_delay):
+            return
         while not self.monitor.abortRequested():
             hours = REAL_SETTINGS.getSettingInt('Run_Every_Hours')
             if hours <= 0:
                 if self.monitor.waitForAbort(3600): break
+                continue
+            if self._is_busy():
+                self.log('_start, Kodi busy (playing/scanning), deferring')
+                if self.monitor.waitForAbort(300): break
                 continue
             self.log('_start, Starting %s Service'%(ADDON_NAME))
             self.kodi.executebuiltin('RunScript(special://home/addons/%s/resources/lib/default.py, Run_All)'%(ADDON_ID))

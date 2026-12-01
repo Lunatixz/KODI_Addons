@@ -28,6 +28,7 @@ class MDBList:
 
     def __init__(self, cache=None):
         self.monitor = MONITOR()
+        self.session = getattr(requests, 'Session', lambda: requests)()
         if cache is None: self.cache = SimpleCache()
         else:
             self.cache = cache
@@ -57,7 +58,7 @@ class MDBList:
         params = {'apikey': api_key}
         params.update(extra.pop('params', {}))
         try:
-            response = requests.get(url, params=params, timeout=15, **extra)
+            response = getattr(self, 'session', requests).get(url, params=params, timeout=15, **extra)
         except Exception as e:
             self.log('_get, request failed! %s %s'%(path, e), xbmc.LOGERROR)
             return None

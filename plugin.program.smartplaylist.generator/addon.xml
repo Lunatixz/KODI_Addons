@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.program.smartplaylist.generator" version="0.2.6" name="Smartplaylist Generator" provider-name="Lunatixz">
+<addon id="plugin.program.smartplaylist.generator" version="0.2.7" name="Smartplaylist Generator" provider-name="Lunatixz">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -13,10 +13,13 @@
     </extension>
     <extension point="xbmc.service" library="resources/lib/service.py"/>
     <extension point="xbmc.addon.metadata">
+        <summary lang="en_GB">Generate Smartplaylists from third-party lists.</summary>
+        <description lang="en_GB">Generate Smartplaylists from third-party lists.</description>
         <platform>all</platform>
         <license>GPL-3.0-or-later</license>
         <source>https://github.com/Lunatixz/KODI_Addons/tree/master/plugin.program.smartplaylist.generator</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=379825</forum>
+        <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
         <news>
 Version 0.2.6
 - MDBList source: user, top 50 public, official, and external lists via API key
@@ -28,6 +31,7 @@ Version 0.2.6
 - Fixed thread-safety and item ordering in library matching; sequential Run_All builds
 - Fixed OpenRouter Clear Build Time action and missing-arg launch crash
 - Fixed Mixed (PseudoTV) playlist path when parent path contains "video"
+- SoC performance & UI smoothness: capped thread pool, minimal Kodi JSON-RPC properties with in-memory run cache, deferred background service during playback/library scans, single-process Run_All, batched build_times writes, offscreen ListItems, and HTTP keep-alive sessions
 
 Version 0.2.4
 - Playlists keep the order the source API returns items in
@@ -44,8 +48,5 @@ Version 0.2.3
             <icon>resources/images/icon.png</icon>
             <fanart>resources/images/fanart.jpg</fanart>
         </assets>
-        <summary lang="en_GB">Generate Smartplaylists from third-party lists.</summary>
-        <description lang="en_GB">Generate Smartplaylists from third-party lists.</description>
-        <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
     </extension>
 </addon>

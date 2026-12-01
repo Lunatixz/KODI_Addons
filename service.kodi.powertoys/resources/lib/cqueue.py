@@ -77,23 +77,26 @@ class CustomQueue:
                 if self.monitor.waitForAbort(1.0): break
                 continue
             if self.service._isPlaying():
-                if self.monitor.waitForAbort(10.0): break
+                if self.monitor.waitForAbort(15.0): break
                 continue
             task = None
             with self.lock:
                 if self.heap:
-                    task = heapq.heappop(self.heap)
-                    key = (task.func.__name__, repr(task.args))
-                    self.pending.discard(key)
+                    if self.heap[0].priority >= 2 and not self.service._chkIdle():
+                        task = None
+                    else:
+                        task = heapq.heappop(self.heap)
+                        key = (task.func.__name__, repr(task.args))
+                        self.pending.discard(key)
                 else:
                     self._wake.clear()
             if task is None:
-                self._wake.wait(5.0)
+                self._wake.wait(30.0 if not self.heap else 5.0)
                 continue
             if self.service._isPlaying():
                 # playback started between the check above and popping the task; re-queue it
                 self.push((task.func, task.args, task.kwargs), task.priority)
-                if self.monitor.waitForAbort(10.0): break
+                if self.monitor.waitForAbort(15.0): break
                 continue
             self._blocked = None
             self.current_task = task.func.__name__
@@ -106,7 +109,7 @@ class CustomQueue:
                 notification('%s: %s failed: %s' % (ADDON_NAME, self.current_task, e), icon=xbmcgui.NOTIFICATION_ERROR)
             finally:
                 self.current_task = None
-            delay = 2.0 if task.func.__name__ in ('refreshTVshow', 'refreshMovie') else 1.0
+            delay = 3.0 if task.func.__name__ in ('refreshTVshow', 'refreshMovie') else 1.0
             if self.monitor.waitForAbort(delay): break
 
     def snapshot(self):

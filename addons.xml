@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.program.smartplaylist.generator" version="0.2.6" name="Smartplaylist Generator" provider-name="Lunatixz">
+<addon id="plugin.program.smartplaylist.generator" version="0.2.7" name="Smartplaylist Generator" provider-name="Lunatixz">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -32,6 +32,7 @@ Version 0.2.6
 - Fixed thread-safety and item ordering in library matching; sequential Run_All builds
 - Fixed OpenRouter Clear Build Time action and missing-arg launch crash
 - Fixed Mixed (PseudoTV) playlist path when parent path contains "video"
+- SoC performance & UI smoothness: capped thread pool, minimal Kodi JSON-RPC properties with in-memory run cache, deferred background service during playback/library scans, single-process Run_All, batched build_times writes, offscreen ListItems, and HTTP keep-alive sessions
 
 Version 0.2.4
 - Playlists keep the order the source API returns items in
@@ -603,7 +604,7 @@ Version 0.2.3
         <summary lang="zh_CN">下载并安装 Kodi 软件包。</summary>
         <description lang="bs_BA">Preuzmite i instalirajte Kodi android pakete; odaberite između Nightlies, Releases, Snapshots i Test-builds.</description>
         <description lang="cs_CZ">Stáhnout a nainstalovat Kodi android balíčky; vyberte z  Nightlies, Releases, Snapshots and Test-builds.</description>
-        <description lang="da_DK">Download og installer Kodi android pakker; vælg fra Nightlies, Releases, Snapshots og Test-builds.</description>
+        <description lang="da_DK">Download og installer Android eksekverbare filer til Kodi; vælg fra Nightlies, Udgivelser, Snapshots og Test-builds.</description>
         <description lang="de_DE">Kodi-Pakete für Android herunterladen und installieren. Auswählen zwischen Nightlies, Releases, Snapshopts und Test-Builds.</description>
         <description lang="en_GB">Download and Install Kodi android packages; select from  Nightlies, Releases, Snapshots and Test-builds.</description>
         <description lang="es_ES">Descargar e instalar los paquetes android de Kodi; seleccionar entre  Nightlies, Releases, Snapshots y Test-builds.</description>
@@ -672,8 +673,8 @@ Version 0.2.3
         <description lang="es_ES">Descargar e instalar los ejecutables de kodi para Windows; seleccionar entre  Nightlies, Releases, Snapshots y Test-builds.</description>
         <description lang="es_MX">Descarga e instala ejecutables de Kodi para Windows; selecciona entre  Nightlies, Releases, Snapshots y Test-builds.</description>
         <description lang="fi_FI">Lataa ja asenna Kodin Windows-asennuksia kehityshaaroista Release, Nightly, Snapshot ja Test.</description>
-        <description lang="fr_FR">Télécharger et installer les exécutables Kodi pour Windows ; sélectionner parmi Nightlies, Releases, Snapshots et Test-builds.</description>
-        <description lang="hr_HR">Preuzmi i instaliraj Kodi Windows izvršne datoteke; odaberi iz  Nightlies, Releases, Snapshots i Testnih-izgradnja.</description>
+        <description lang="fr_FR">Télécharger et installer les exécutables dans la fenêtre Kodi ; sélectionner parmi Nightlies, Releases, Snapshots et Test-builds.</description>
+        <description lang="hr_HR">Preuzmi i instaliraj Kodi window izvršne datoteke; odaberi iz  Nightlies, Releases, Snapshots i Testnih-izgradnja.</description>
         <description lang="it_IT">Scarica e installa gli eseguibili Windows di Kodi; seleziona da Nightlies, Release, Snapshot e Test-build.</description>
         <description lang="ko_KR">Kodi 윈도 실행 파일을 다운로드하고 설치하십시오. 매일판, 릴리스, 스냅샷 및 테스트 빌드에서 선택합니다.</description>
         <description lang="pl_PL">Pobieraj i instaluj pliki wykonywalne Kodi: kompilacje nocne, testowe, wydania finalne, migawki.</description>
@@ -827,7 +828,7 @@ Version 0.2.3
     </extension>
 </addon>
 
-<addon id="service.kodi.powertoys" version="1.4.1" name="Kodi PowerToys" provider-name="Lunatixz">
+<addon id="service.kodi.powertoys" version="1.4.2" name="Kodi PowerToys" provider-name="Lunatixz">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
         <import addon="script.module.kodi-six" version="0.1.3.1"/>
@@ -913,9 +914,7 @@ v1.4.1 (2026-11-27)
 - Fix: Container.Refresh no longer fires repeatedly and flashes the screen — fixed _pending peer lookup bug in SyncManager, deduplicated peer endpoints, added local instance ID + multi-NIC IP filtering, increased scan-quiet/broadcast debounce, and added a 30s cooldown + playback/screensaver/scan deferral for local Container.Refresh
 - Fix: peer sync now propagates newly discovered content from scheduled/share-recovery scans to all PowerToys instances without duplicates, checks fresh library state (non-cached), and refreshes UI on shared MySQL peers when the item is already in the shared DB
 - Fix: TV scan/refresh no longer queues non-directory files, helper folders, virtual Kodi paths (sources://, videodb://, etc.), or unnormalized/invalid IDs that could cause Kodi to scan a source/file path and attach a TV show thumbnail to a UI ListItem source path
-- Perf: eliminated playback slowdowns — unified _isPlaying() gate (respects Run_Playing live and Player.Playing), skipped share polling and RAM trimming during playback, added playback pause checks to texture maintenance, scraper, cleaner, and music clean, cached schedule timestamps and web port in memory instead of polling SQLite/JSON-RPC every 5s, and eased refresh task pacing
-v1.3.7 (2026-10-30)
-- Fix: context menu items use Kodi's official args attribute inside a menu block - the legacy child &lt;args&gt; element is ignored by the parser (argv arrived empty), so context actions never fired
+- Perf: SoC UI &amp; playback optimizations — cached debug setting and _verifySource() share checks, gated background queue tasks on _chkIdle(), slowed idle queue/sweeper/playing polling, eased tight 10ms loops, yielded flash I/O in texture maintenance, and fixed unbounded recursion in Player.getPlayerItem()
 </news>
     </extension>
 </addon>

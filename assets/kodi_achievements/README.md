@@ -33,8 +33,12 @@ walls on the Kodi forum website.
   estuary drops them on a black plate, luckiest on its blue field.
 - **Offline support** - playback continues to count while offline via a sealed local queue,
   accepted only within server-observed offline windows
-- **Optional Trakt link** for cross-verified unlocks - the Trakt token stays
-  on your device (never on the server)
+- **Optional Trakt link & privacy** — if you link Trakt, your Kodi device sends
+  only read-only (`scope=read`) OAuth device-flow and GET requests to Trakt to
+  read your profile, watch history, ratings, and public show/movie/trending
+  metadata (nothing is ever written or scrobbled to Trakt, and your token stays
+  on your device). Disconnect anytime in **Kodi Achievements → Settings →
+  Trakt** (clear/unlink) or **Trakt.tv → Settings → Connected Apps**.
 - **Public by default, with controls:** forum members and registered players
   see your leaderboard row and earned badges. `Opt out` (help thread) hides
   both from everyone but you - you keep your wall, but you leave the

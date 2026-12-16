@@ -440,6 +440,55 @@ class PowerToysHandler(BaseHTTPRequestHandler):
                         % (paused, fmt(elapsed), fmt(total), min(100, int(elapsed * 100 / total))))
         return head + '<div class="card">%s</div></body></html>' % ''.join(r for r in rows if r)
 
+    def _sync_status(self):
+        svc = self.svc
+        sync = getattr(svc, 'sync', None) if svc else None
+        if not sync:
+            return {'enabled': False, 'peers': [], 'outbox': [], 'schedules': {}}
+        with sync._lock:
+            peers = [{'name': n, 'ip': p.get('ip'), 'port': p.get('port'),
+                      'host': p.get('host', n), 'manual': bool(p.get('manual'))}
+                     for n, p in sync.peers.items()]
+            outbox = [{'id': e.get('id'), 'msg': e.get('msg'), 'payload': e.get('payload'),
+                       'pending_targets': [n for n, t in (e.get('targets') or {}).items() if not t.get('delivered')]}
+                      for e in sync._entries]
+        schedules = {}
+        for fn in ('runScraper', 'runRefresh', 'runBackup', 'runTexture', 'runMusic', 'runRamFree'):
+            ts = svc.cache.get(fn) or 0
+            schedules[fn] = time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'n/a'
+        return {
+            'enabled': REAL_SETTINGS.getSettingBool('Sync_Enabled'),
+            'instance': svc.pid,
+            'local_ip': sync._local_ip,
+            'local_port': sync._local_web_port,
+            'refresh_pending': bool(sync._refresh_pending),
+            'peers': peers,
+            'outbox': outbox,
+            'schedules': schedules,
+        }
+
+    def _sync_page(self):
+        st = self._sync_status()
+        def esc(s):
+            return str(s or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+        peers_html = ''.join('<li>%s (%s:%s)%s</li>' % (esc(p['host']), esc(p['ip']), esc(p['port']), ' [manual]' if p['manual'] else '') for p in st['peers']) or '<li class="muted">No peers discovered</li>'
+        outbox_html = ''.join('<li>#%s %s -> %s</li>' % (esc(o['id']), esc(o['msg']), esc(', '.join(o['pending_targets']))) for o in st['outbox']) or '<li class="muted">Outbox empty</li>'
+        sched_html = ''.join('<li>%s: %s</li>' % (esc(k), esc(v)) for k, v in st['schedules'].items())
+        return ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<meta http-equiv="refresh" content="10"><title>PowerToys Sync Status</title>'
+                '<style>body{font-family:monospace;background:#1a1a2e;color:#e0e0e0;padding:16px}'
+                '.card{background:#16213e;border-radius:12px;padding:18px;max-width:640px;margin:0 auto}'
+                'h1{font-size:1.15em;color:#e94560}h2{font-size:.95em;color:#888;margin:14px 0 4px}'
+                'ul{margin:4px 0 10px 18px;padding:0}.muted{color:#777}</style></head><body>'
+                '<div class="card"><h1>Sync &amp; Schedule Status</h1>'
+                '<div class="muted">Instance: %s | Local: %s:%s | Sync: %s</div>'
+                '<h2>Peers (%d)</h2><ul>%s</ul>'
+                '<h2>Pending Outbox (%d)</h2><ul>%s</ul>'
+                '<h2>Next Scheduled Runs</h2><ul>%s</ul></div></body></html>'
+                % (esc(st.get('instance')), esc(st.get('local_ip')), esc(st.get('local_port')),
+                   'ON' if st.get('enabled') else 'OFF', len(st['peers']), peers_html,
+                   len(st['outbox']), outbox_html, sched_html))
+
     def do_GET(self):
         if not self._check_auth(): return self._send_auth_challenge()
         path = self.path.split('?')[0]
@@ -494,6 +543,12 @@ class PowerToysHandler(BaseHTTPRequestHandler):
 
         if path == '/now':
             return self._send_html(self._now_page())
+
+        if path == '/api/v1/sync':
+            return self._send_json(self._sync_status())
+
+        if path == '/sync':
+            return self._send_html(self._sync_page())
 
         if path == '/log':
             from urllib.parse import parse_qs

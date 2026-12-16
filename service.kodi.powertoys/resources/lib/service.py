@@ -126,6 +126,8 @@ class Monitor(xbmc.Monitor):
 
     def onSettingsChanged(self):
         refreshDebugSetting()
+        if self.service and hasattr(self.service, 'sync'):
+            self.service.sync.load_manual_peers()
 
     def _toastIfPlaying(self):
         # queued context work waits silently in the queue otherwise - say so up front
@@ -253,17 +255,37 @@ class Monitor(xbmc.Monitor):
                         if hasattr(self.service, 'sync'): self.service.sync.queue_msg('ScanLibrary', {'path': path})
                         self.service._que(self.service.scrapeDirectory, 2, path)
                 except Exception as e: self.log('ScanFolder error: %s' % e, xbmc.LOGWARNING)
+        elif method == "VideoLibrary.OnScanStarted":
+            self.service._externalScan = (
+                not self.service.isRunning and
+                getattr(self.service.queue, 'current_task', None) != 'scrapeDirectory'
+            )
+            self.service._scanPaths.clear()
+            if hasattr(self.service, 'cache'):  # report counts went stale
+                try:    self.service.cache.set('healthreport', '', checksum=ADDON_VERSION, json_data=True)
+                except Exception: pass
         elif method == "VideoLibrary.OnScanFinished":
             if REAL_SETTINGS.getSettingBool('Clean_OnScanFinished'):
                 self.log("Event Intercept -> Library Scan Finished. Injecting optimization pass.")
                 self.service._que(self.service.runClean, priority=5)
             if hasattr(self.service, 'sync'):
+                if self.service._externalScan:
+                    self.service._externalScan = False
+                    paths = list(self.service._scanPaths)
+                    self.service._scanPaths.clear()
+                    if paths:
+                        for p in paths:
+                            self.service.sync.queue_msg('ScanLibrary', {'path': p})
+                    else:
+                        self.service.sync.queue_msg('ScanLibrary', {'path': None})
                 self.service.sync.request_refresh()  # coalesced - one broadcast per batch, not per scan
-        elif method in ("VideoLibrary.OnUpdate", "VideoLibrary.OnScanStarted"):
+        elif method == "VideoLibrary.OnUpdate":
             if hasattr(self.service, 'cache'):  # report counts went stale
                 try:    self.service.cache.set('healthreport', '', checksum=ADDON_VERSION, json_data=True)
                 except Exception: pass
-            if method == "VideoLibrary.OnUpdate" and hasattr(self.service, '_onLibraryUpdate'):
+            if self.service._externalScan:
+                self.service._recordScanUpdate(data)
+            if hasattr(self.service, '_onLibraryUpdate'):
                 self.service._onLibraryUpdate(method, data)
         elif method == "VideoLibrary.OnScanError" and REAL_SETTINGS.getSettingBool('Scan_Retry_On_Error'):
             now = time.time()
@@ -287,8 +309,11 @@ class Monitor(xbmc.Monitor):
         try:
             payload = json.loads(data) if isinstance(data, str) else (data or {})
             token, path = payload.get('token'), payload.get('path')
+            origin_token = payload.get('origin_token') or token
+            seen = set(payload.get('seen') or [])
+            if payload.get('instance'): seen.add(payload.get('instance'))
             if not self.service: return
-            if self._peerTokenSeen(token):
+            if self.service.pid in seen or self._peerTokenSeen(origin_token):
                 self._confirm(data, "SyncConfirmed"); return
             if path:
                 if not xbmcvfs.exists(path):
@@ -304,6 +329,9 @@ class Monitor(xbmc.Monitor):
                 self.service._que(self.service.runScraper, 2)
             else:
                 self.service.requestLocalRefresh()
+            if hasattr(self.service, 'sync'):
+                seen.add(self.service.pid)
+                self.service.sync.forward_scan(path, origin_token, list(seen), exclude_ip=payload.get('ip'))
             if token: self._confirm(data, "SyncConfirmed")
         except Exception as e:
             self.log('ScanLibrary error: %s' % e, xbmc.LOGWARNING)
@@ -391,6 +419,7 @@ class SyncManager:
             return
         self.log('Starting')
         self._load_outbox()
+        self.load_manual_peers()
         self.zeroconf = Zeroconf()
         self.browser = ServiceBrowser(self.zeroconf, self.SERVICE_TYPE, self)
         self._sweeper_stop.clear()
@@ -435,7 +464,32 @@ class SyncManager:
 
     def removeService(self, zeroconf, service_type, name):
         with self._lock:
-            self.peers.pop(name, None)  # keep _known_peers roster for durable retries
+            if not name.startswith('manual:'):
+                self.peers.pop(name, None)  # keep _known_peers roster for durable retries
+
+    def load_manual_peers(self):
+        raw = (REAL_SETTINGS.getSetting('Sync_Manual_Peers') or '').replace(';', ',')
+        with self._lock:
+            for k in [n for n in self.peers if n.startswith('manual:')]:
+                self.peers.pop(k, None)
+            for item in raw.split(','):
+                entry = item.strip()
+                if not entry:
+                    continue
+                if ':' in entry:
+                    ip, port_s = entry.rsplit(':', 1)
+                    try: port = int(port_s)
+                    except ValueError: continue
+                else:
+                    ip, port = entry, 8080
+                ip = ip.strip()
+                if not ip or ip in self._local_ips:
+                    continue
+                name = 'manual:%s:%d' % (ip, port)
+                peer = {'ip': ip, 'host': ip, 'port': port, 'manual': True}
+                self.peers[name] = peer
+                self._known_peers[name] = peer
+                self.log('Loaded manual peer: %s:%d' % (ip, port))
 
     def _get_local_ip(self):
         try:
@@ -511,6 +565,16 @@ class SyncManager:
         self.save_outbox()
         threading.Thread(target=self._sweep, daemon=True).start()
 
+    def forward_scan(self, path, origin_token, seen, exclude_ip=None):
+        # Forward a received ScanLibrary downstream to other peers that haven't seen it
+        if not REAL_SETTINGS.getSettingBool('Sync_Enabled'):
+            return
+        with self._lock:
+            has_other_peers = any(p.get('ip') != exclude_ip for p in self._known_peers.values())
+        if not has_other_peers:
+            return
+        self.queue_msg('ScanLibrary', {'path': path, 'origin_token': origin_token, 'seen': seen})
+
     def _sweep_loop(self):
         while not self._sweeper_stop.is_set() and not (self.service and self.service.monitor.abortRequested()):
             wait_s = 15 if self._entries else 30
@@ -558,7 +622,8 @@ class SyncManager:
     def _deliver(self, eid, msg, payload, name, t):
         try:
             data = dict(payload or {})
-            data.update({'ip': self._local_ip, 'port': self._local_web_port, 'token': t['token']})
+            data.update({'ip': self._local_ip, 'port': self._local_web_port, 'token': t['token'],
+                         'instance': self.service.pid if self.service else ''})
             cmd = {"jsonrpc":"2.0","method":"JSONRPC.NotifyAll",
                    "params":{"sender":ADDON_ID,"message":msg,"data":data},
                    "id":"kodi.powertoys.sync"}
@@ -767,6 +832,8 @@ class Service(object):
         self._lastContainerRefresh = 0
         self._pendingLocalRefresh = False
         self._sourceCache = {}       # root_share -> (ts, up) to avoid redundant SMB/NFS stats
+        self._externalScan = False
+        self._scanPaths = set()
 
     def __del__(self):
         self._save()
@@ -903,6 +970,23 @@ class Service(object):
         self.log('_pauseWhilePlaying, playback stopped - resuming...')
         return True
 
+    def _recordScanUpdate(self, data):
+        try:
+            payload = json.loads(data) if isinstance(data, str) else (data or {})
+            item = payload.get('item') or {}
+            dbtype, dbid = item.get('type'), item.get('id')
+            if dbtype not in ('movie', 'episode') or not dbid:
+                return
+            method, key = (('VideoLibrary.GetMovieDetails', 'movieid') if dbtype == 'movie'
+                           else ('VideoLibrary.GetEpisodeDetails', 'episodeid'))
+            d = sendJSON({"method": method, "params": {key: dbid, "properties": ["file"]}}).get('result', {})
+            d = d.get('movie') or d.get('episode') or {}
+            fpath = d.get('file')
+            if fpath:
+                self._scanPaths.add(self._directoryPath(fpath))
+        except Exception as e:
+            self.log('_recordScanUpdate: %s' % e, xbmc.LOGDEBUG)
+
     def _onLibraryUpdate(self, method, data):
         # manual mark-watched (context/skin) -> push fresh state; suppressed right after
         # we ourselves applied a remote update (breaks A->B->A ping-pong)
@@ -1013,16 +1097,24 @@ class Service(object):
                 else: break
         self.log('scrapeDirectory, finished!')
 
+    def _sourcePaths(self, setting_id):
+        raw = (REAL_SETTINGS.getSetting(setting_id) or '').replace('|', ',')
+        return [p.strip() for p in raw.split(',') if p.strip()]
+
     def runScraper(self, manual=False):
         # manual=True (menu) shows a busy dialog; scheduled/retry runs stay silent in the background
         pDialog = xbmcgui.DialogProgressBG()
         if manual: pDialog.create(ADDON_NAME, 'Scraping library...')
         try:
+            tv_paths = self._sourcePaths('Scraper_TV_Folder')
+            mv_paths = self._sourcePaths('Scraper_Movie_Folder')
+            shows  = getTVshows() or []
+            movies = getMovies()  or []
             if manual: pDialog.update(message='Scanning TV sources...')
-            tv = self.scrapeTV(REAL_SETTINGS.getSetting('Scraper_TV_Folder')       , (self.getTVshows() or []))
+            tv = all(self.scrapeTV(p, shows) for p in tv_paths) if tv_paths else False
             if manual: pDialog.update(message='Scanning movie sources...')
-            movies = self.scrapeMovies(REAL_SETTINGS.getSetting('Scraper_Movie_Folder'), (self.getMovies()  or []))
-            result = tv & movies
+            mv = all(self.scrapeMovies(p, movies) for p in mv_paths) if mv_paths else False
+            result = (tv or not tv_paths) and (mv or not mv_paths) and bool(tv_paths or mv_paths)
             if result: notification(LANGUAGE(32024))
             return result
         except Exception as e:
@@ -1047,8 +1139,17 @@ class Service(object):
                 elif not self._pauseWhilePlaying(): return False
                 elif file.get('filetype') != 'directory': continue
                 elif (file.get('label') or '').lower() in ('.actors', 'extrafanart', 'extrathumbs'): continue
-                elif file.get('file') and self._pathKey(file.get('file')) not in items:
-                    self._tasks.setdefault('scrapeDirectory',set()).add(file['file'])
+                fpath = file.get('file')
+                if not fpath: continue
+                pkey = self._pathKey(fpath)
+                if pkey not in items:
+                    self._tasks.setdefault('scrapeDirectory',set()).add(fpath)
+                else:
+                    # Check existing show folder for new episodes/seasons not yet in Kodi's DB
+                    show = items[pkey]
+                    known_tv = {pkey} | {self._pathKey(e.get('file')) for e in (getEpisodes(show.get('tvshowid')) or [])}
+                    if self._unknownMedia(fpath, known_tv, set(), 2):
+                        self._tasks.setdefault('scrapeDirectory',set()).add(fpath)
         return True
         
     def scrapeMovies(self, path, movies=[]):
@@ -1058,13 +1159,24 @@ class Service(object):
         files = (self.getDirectory(path) or [])
         if len(files) > 0: 
             self.log('scrapeMovies path = %s, files = %s'%(path,len(files)))
-            items = dict([(self._pathKey(self._directoryPath(movie['file'])),movie) for movie in movies if movie.get('file')])
+            movie_files = {self._pathKey(m['file']) for m in movies if m.get('file')}
+            movie_dirs  = {self._pathKey(self._directoryPath(m['file'])) for m in movies if m.get('file')}
             random.shuffle(files)
+            root_queued = False
             for file in files:
                 if   self.monitor.abortRequested(): return False
                 elif not self._pauseWhilePlaying(): return False
-                elif not self._pathKey(file.get('file')) in items:
-                    self._tasks.setdefault('scrapeDirectory',set()).add(file.get('file'))
+                fpath = file.get('file')
+                if not fpath: continue
+                if file.get('filetype') == 'directory':
+                    if (file.get('label') or '').lower() in ('.actors', 'extrafanart', 'extrathumbs'): continue
+                    pkey = self._pathKey(fpath)
+                    if pkey not in movie_dirs or self._unknownMedia(fpath, set(), movie_files, 1):
+                        self._tasks.setdefault('scrapeDirectory',set()).add(fpath)
+                elif isVideoFile(fpath) and self._pathKey(fpath) not in movie_files and not root_queued:
+                    # Loose video file directly in movie root -> scan the parent directory, not the file path
+                    self._tasks.setdefault('scrapeDirectory',set()).add(path)
+                    root_queued = True
         return True
 
     def cleanTV(self, tvshowid, show_dialog=None, feedback=False):
@@ -1304,9 +1416,10 @@ class Service(object):
         for e in (self.getDirectory(dirpath) or []):
             f = self._pathKey(e.get('file'))
             if e.get('filetype') == 'file':
-                if f not in known_tv and f not in known_movies: return True
-            elif self._unknownMedia(e.get('file'), known_tv, known_movies, depth - 1):
-                return True
+                if isVideoFile(f) and f not in known_tv and f not in known_movies: return True
+            elif (e.get('label') or '').lower() not in ('.actors', 'extrafanart', 'extrathumbs'):
+                if self._unknownMedia(e.get('file'), known_tv, known_movies, depth - 1):
+                    return True
         return False
 
     def _needsScan(self, path):
@@ -1391,6 +1504,7 @@ class Service(object):
             for movie in movies:
                 if self.monitor.waitForAbort(0.05): return False
                 elif not self._pauseWhilePlaying(): return False
+                elif self._excluded(movie.get('label')): continue
                 if movie.get('file') and not xbmcvfs.exists(movie.get('file')):
                     self.log('cleanMovies, movie file no longer exists: %s' % movie.get('file'))
                     self._removeMovie(movie.get('movieid'), movie.get('file'), "cleanMovies (Missing File)")
@@ -1559,7 +1673,7 @@ class Service(object):
 
     def _alertOfflineShares(self):
         if not REAL_SETTINGS.getSettingBool('Alert_Offline_Shares'): return
-        for path in [REAL_SETTINGS.getSetting('Scraper_TV_Folder'), REAL_SETTINGS.getSetting('Scraper_Movie_Folder')]:
+        for path in self._sourcePaths('Scraper_TV_Folder') + self._sourcePaths('Scraper_Movie_Folder'):
             root_share = self._shareRoot(path)
             if root_share and not xbmcvfs.exists(root_share) and root_share not in self._warned:
                 self._warned.add(root_share)
@@ -1572,7 +1686,7 @@ class Service(object):
         now = time.time()
         if now - self._lastShareCheck < 60: return
         self._lastShareCheck = now
-        for key, path in [('tv', REAL_SETTINGS.getSetting('Scraper_TV_Folder')), ('movie', REAL_SETTINGS.getSetting('Scraper_Movie_Folder'))]:
+        for path in self._sourcePaths('Scraper_TV_Folder') + self._sourcePaths('Scraper_Movie_Folder'):
             root = self._shareRoot(path)
             if not root: continue
             up = xbmcvfs.exists(root)

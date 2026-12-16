@@ -36,6 +36,10 @@ def _libraryArtURLs():
             urls.update((movie.get('art') or {}).values())
         for show in (sendJSON({"method": "VideoLibrary.GetTVShows", "params": {"properties": ["art"]}}).get('result', {}).get('tvshows', [])):
             urls.update((show.get('art') or {}).values())
+        for season in (sendJSON({"method": "VideoLibrary.GetSeasons", "params": {"properties": ["art"]}}).get('result', {}).get('seasons', [])):
+            urls.update((season.get('art') or {}).values())
+        for ep in (sendJSON({"method": "VideoLibrary.GetEpisodes", "params": {"properties": ["art"]}}).get('result', {}).get('episodes', [])):
+            urls.update((ep.get('art') or {}).values())
         for artist in (sendJSON({"method": "AudioLibrary.GetArtists", "params": {"properties": ["art"]}}).get('result', {}).get('artists', [])):
             urls.update((artist.get('art') or {}).values())
         for album in (sendJSON({"method": "AudioLibrary.GetAlbums", "params": {"properties": ["art"]}}).get('result', {}).get('albums', [])):

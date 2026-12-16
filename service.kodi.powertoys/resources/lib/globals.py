@@ -94,6 +94,19 @@ def isScanning():
 def isPlaying():
     return (xbmc.getCondVisibility('Player.Playing') or False)
 
+_VIDEO_EXTS = None
+
+def getVideoExtensions():
+    global _VIDEO_EXTS
+    if _VIDEO_EXTS is None:
+        raw = xbmc.getSupportedMedia('video') or ''
+        _VIDEO_EXTS = tuple(e.strip().lower() for e in raw.split('|') if e.strip().startswith('.'))
+    return _VIDEO_EXTS
+
+def isVideoFile(path):
+    exts = getVideoExtensions()
+    return bool(path) and (path.lower().endswith(exts) if exts else True)
+
 def findDupes(items=[], key='label'):
     if items is None: items = []
     matches = {}

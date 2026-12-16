@@ -376,6 +376,10 @@ msgctxt "#32061"
 msgid "Password"
 msgstr ""
 
+msgctxt "#32091"
+msgid "Manual peer addresses (ip:port, comma-separated)"
+msgstr ""
+
 
 
 

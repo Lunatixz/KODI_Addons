@@ -266,6 +266,17 @@
                         <dependency type="enable" setting="Sync_Enabled">true</dependency>
                     </dependencies>
                 </setting>
+                <setting id="Sync_Manual_Peers" type="string" label="32091" help="" parent="Sync_Enabled">
+                    <level>1</level>
+                    <default/>
+                    <constraints><allowempty>true</allowempty></constraints>
+                    <control type="edit" format="string">
+                        <heading>32091</heading>
+                    </control>
+                    <dependencies>
+                        <dependency type="enable" setting="Sync_Enabled">true</dependency>
+                    </dependencies>
+                </setting>
             </group>
         </category>
         <category id="webserver" label="32056" help="">

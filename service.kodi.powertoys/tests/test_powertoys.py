@@ -168,6 +168,17 @@ class PowerToysTests(unittest.TestCase):
         _STATE['settings']['Scraper_TV_Folder'] = 'smb://nas/tv1/ | smb://nas/tv2/'
         self.assertEqual(self.svc._sourcePaths('Scraper_TV_Folder'), ['smb://nas/tv1/', 'smb://nas/tv2/'])
 
+        _STATE['settings']['Scraper_TV_Folder'] = 'multipath://smb%3a%2f%2fnas%2ftv1%2f/smb%3a%2f%2fnas%2ftv2%2f/'
+        self.assertEqual(self.svc._sourcePaths('Scraper_TV_Folder'), ['smb://nas/tv1/', 'smb://nas/tv2/'])
+
+        # Outbox holds > 50 entries without dropping
+        self.svc.sync._known_peers = {'peerB': {'ip': '192.168.1.20', 'port': 8080}}
+        self.svc.sync._sweep = lambda: None
+        self.svc.sync.save_outbox = lambda: None
+        for i in range(60):
+            self.svc.sync.queue_msg('ScanLibrary', {'path': f'smb://nas/tv/Show{i}/'})
+        self.assertEqual(len(self.svc.sync._entries), 60)
+
         def rpc_art(s):
             m = json.loads(s).get('method')
             if m == 'VideoLibrary.GetSeasons':

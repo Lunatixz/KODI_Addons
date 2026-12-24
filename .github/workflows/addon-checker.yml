@@ -45,18 +45,7 @@ jobs:
         "
     - name: Check with addon-checker
       run: |
-        kodi-addon-checker --branch omega \
-          plugin.program.smartplaylist.generator \
-          plugin.video.channelsdvr \
-          plugin.video.hdhomerun.simple \
-          plugin.video.ispot.tv \
-          plugin.video.playonbrowser \
-          screensaver.bing \
-          screensaver.system47 \
-          screensaver.unsplash \
-          screensaver.videosaver \
-          script.kodi.android.update \
-          script.kodi.windows.update \
-          script.module.pyhdhr \
-          script.pystone.benchmark \
-          service.kodi.powertoys
+        ADDONS=$(find . -maxdepth 2 -name addon.xml -not -path './repository.*/*' -not -path './zips/*' -not -path './assets/*' -exec dirname {} \; | sed 's|^\./||' | sort)
+        echo "Checking addons:"
+        echo "$ADDONS"
+        kodi-addon-checker --branch omega $ADDONS

@@ -47,6 +47,17 @@
                         <dependency type="enable" setting="Scraper_Enabled">true</dependency>
                     </dependencies>
                 </setting>
+                <setting id="Scraper_Interval_HOURS" type="integer" label="32092" help="" parent="Scraper_Enabled">
+                    <level>1</level>
+                    <default>1</default>
+                    <constraints><minimum>0</minimum></constraints>
+                    <control type="edit" format="integer">
+                        <heading>32092</heading>
+                    </control>
+                    <dependencies>
+                        <dependency type="enable" setting="Scraper_Enabled">true</dependency>
+                    </dependencies>
+                </setting>
                 <setting id="Scraper_Show_Dialog" type="boolean" label="32004" help="" parent="Scraper_Enabled">
                     <level>1</level>
                     <default>true</default>

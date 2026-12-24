@@ -127,7 +127,12 @@ class Monitor(xbmc.Monitor):
     def onSettingsChanged(self):
         refreshDebugSetting()
         if self.service and hasattr(self.service, 'sync'):
-            self.service.sync.load_manual_peers()
+            if self.service.sync.zeroconf is None and (
+                REAL_SETTINGS.getSettingBool('Sync_Enabled') or REAL_SETTINGS.getSettingBool('WebServer_Enabled')
+            ):
+                self.service.sync.start()
+            else:
+                self.service.sync.load_manual_peers()
 
     def _toastIfPlaying(self):
         # queued context work waits silently in the queue otherwise - say so up front
@@ -440,8 +445,9 @@ class SyncManager:
             if not info or not info.getAddress():
                 return
             ip = socket.inet_ntoa(info.getAddress())
-            if ip in self._local_ips:
-                self.log('Skipping self: %s' % ip)
+            port = info.getPort()
+            if ip in self._local_ips and port == self._local_web_port:
+                self.log('Skipping self: %s:%d' % (ip, port))
                 return
             with self._lock:
                 if name not in self.peers:
@@ -559,7 +565,7 @@ class SyncManager:
                     token = 'sync:%d:%s' % (eid, name)
                     targets[name] = {'ip': peer['ip'], 'port': peer['port'], 'fails': 0, 'next': 0, 'sent_ts': None, 'token': token, 'delivered': False}
                 self._entries.append({'id': eid, 'msg': msg, 'payload': payload, 'ts': time.time(), 'targets': targets})
-                while len(self._entries) > 50:  # ponytail: FIFO cap, oldest undelivered shed first
+                while len(self._entries) > 250:  # FIFO cap, oldest undelivered shed first
                     self._entries.pop(0)
                 self.log('Queued %s to %d peers (payload=%s)' % (msg, len(targets), payload))
         self.save_outbox()
@@ -1046,7 +1052,9 @@ class Service(object):
             self.isRunning = True
             try:
                 if REAL_SETTINGS.getSettingBool('Scraper_Enabled') and not self._isPlaying():
-                    with self._chkUpdate(self.runScraper,REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')): pass
+                    hrs = REAL_SETTINGS.getSettingInt('Scraper_Interval_HOURS')
+                    scraper_days = (hrs / 24.0) if hrs > 0 else REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')
+                    with self._chkUpdate(self.runScraper, scraper_days): pass
                 if REAL_SETTINGS.getSettingBool('Refresh_Enabled') and not self._isPlaying():
                     with self._chkUpdate(self.runRefresh,REAL_SETTINGS.getSettingInt('Refresh_Interval_DAYS')): pass
                 if not self._isPlaying() and REAL_SETTINGS.getSettingBool('Backup_Enabled'):
@@ -1097,9 +1105,21 @@ class Service(object):
                 else: break
         self.log('scrapeDirectory, finished!')
 
+    def _expandMultipath(self, path):
+        if not path or not path.lower().startswith('multipath://'):
+            return [path] if path else []
+        from urllib.parse import unquote
+        inner = path[len('multipath://'):].strip('/')
+        return [unquote(part) for part in inner.split('/') if part]
+
     def _sourcePaths(self, setting_id):
         raw = (REAL_SETTINGS.getSetting(setting_id) or '').replace('|', ',')
-        return [p.strip() for p in raw.split(',') if p.strip()]
+        paths = []
+        for p in raw.split(','):
+            p = p.strip()
+            if p:
+                paths.extend(self._expandMultipath(p))
+        return paths
 
     def runScraper(self, manual=False):
         # manual=True (menu) shows a busy dialog; scheduled/retry runs stay silent in the background
@@ -1111,9 +1131,11 @@ class Service(object):
             shows  = getTVshows() or []
             movies = getMovies()  or []
             if manual: pDialog.update(message='Scanning TV sources...')
-            tv = all(self.scrapeTV(p, shows) for p in tv_paths) if tv_paths else False
+            tv_res = [self.scrapeTV(p, shows) for p in tv_paths]
             if manual: pDialog.update(message='Scanning movie sources...')
-            mv = all(self.scrapeMovies(p, movies) for p in mv_paths) if mv_paths else False
+            mv_res = [self.scrapeMovies(p, movies) for p in mv_paths]
+            tv = all(tv_res) if tv_res else False
+            mv = all(mv_res) if mv_res else False
             result = (tv or not tv_paths) and (mv or not mv_paths) and bool(tv_paths or mv_paths)
             if result: notification(LANGUAGE(32024))
             return result
@@ -1148,7 +1170,7 @@ class Service(object):
                     # Check existing show folder for new episodes/seasons not yet in Kodi's DB
                     show = items[pkey]
                     known_tv = {pkey} | {self._pathKey(e.get('file')) for e in (getEpisodes(show.get('tvshowid')) or [])}
-                    if self._unknownMedia(fpath, known_tv, set(), 2):
+                    if self._unknownMedia(fpath, known_tv, set(), 3):
                         self._tasks.setdefault('scrapeDirectory',set()).add(fpath)
         return True
         
@@ -1171,7 +1193,7 @@ class Service(object):
                 if file.get('filetype') == 'directory':
                     if (file.get('label') or '').lower() in ('.actors', 'extrafanart', 'extrathumbs'): continue
                     pkey = self._pathKey(fpath)
-                    if pkey not in movie_dirs or self._unknownMedia(fpath, set(), movie_files, 1):
+                    if pkey not in movie_dirs or self._unknownMedia(fpath, set(), movie_files, 2):
                         self._tasks.setdefault('scrapeDirectory',set()).add(fpath)
                 elif isVideoFile(fpath) and self._pathKey(fpath) not in movie_files and not root_queued:
                     # Loose video file directly in movie root -> scan the parent directory, not the file path

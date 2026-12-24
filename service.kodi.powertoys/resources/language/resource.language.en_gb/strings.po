@@ -380,6 +380,10 @@ msgctxt "#32091"
 msgid "Manual peer addresses (ip:port, comma-separated)"
 msgstr ""
 
+msgctxt "#32092"
+msgid "Quick scan interval (Hours, 0 = use Days)"
+msgstr ""
+
 
 
 

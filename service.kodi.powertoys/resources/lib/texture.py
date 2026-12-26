@@ -17,11 +17,23 @@
 # along with Kodi PowerToys.  If not, see <http://www.gnu.org/licenses/>.
 # -*- coding: utf-8 -*-
 from globals import *
+from urllib.parse import unquote
 
 NETWORK_PROTO = ('smb://', 'nfs://', 'ftp://', 'dav://', 'sftp://')
 
 def tlog(msg, level=xbmc.LOGDEBUG):
     log('TextureManager: %s' % msg, level)
+
+def _unwrapImageURL(url):
+    u = (url or '').strip()
+    if u.lower().startswith('image://'):
+        u = u[8:].rstrip('/')
+        if '@' in u:
+            prefix, rest = u.split('@', 1)
+            if '%' not in prefix and '/' not in prefix:
+                u = rest
+        u = unquote(u)
+    return u
 
 def getTextures():
     return sendJSON({"method": "Textures.GetTextures"}).get('result', {}).get('textures', [])
@@ -31,19 +43,24 @@ def removeTexture(textureid):
 
 def _libraryArtURLs():
     urls = set()
+    def _add(art_dict):
+        for v in (art_dict or {}).values():
+            if v:
+                urls.add(v)
+                urls.add(_unwrapImageURL(v))
     try:
         for movie in (sendJSON({"method": "VideoLibrary.GetMovies", "params": {"properties": ["art"]}}).get('result', {}).get('movies', [])):
-            urls.update((movie.get('art') or {}).values())
+            _add(movie.get('art'))
         for show in (sendJSON({"method": "VideoLibrary.GetTVShows", "params": {"properties": ["art"]}}).get('result', {}).get('tvshows', [])):
-            urls.update((show.get('art') or {}).values())
+            _add(show.get('art'))
         for season in (sendJSON({"method": "VideoLibrary.GetSeasons", "params": {"properties": ["art"]}}).get('result', {}).get('seasons', [])):
-            urls.update((season.get('art') or {}).values())
+            _add(season.get('art'))
         for ep in (sendJSON({"method": "VideoLibrary.GetEpisodes", "params": {"properties": ["art"]}}).get('result', {}).get('episodes', [])):
-            urls.update((ep.get('art') or {}).values())
+            _add(ep.get('art'))
         for artist in (sendJSON({"method": "AudioLibrary.GetArtists", "params": {"properties": ["art"]}}).get('result', {}).get('artists', [])):
-            urls.update((artist.get('art') or {}).values())
+            _add(artist.get('art'))
         for album in (sendJSON({"method": "AudioLibrary.GetAlbums", "params": {"properties": ["art"]}}).get('result', {}).get('albums', [])):
-            urls.update((album.get('art') or {}).values())
+            _add(album.get('art'))
     except Exception as e:
         tlog('libraryArtURLs error: %s' % e, xbmc.LOGWARNING)
     return urls
@@ -51,21 +68,23 @@ def _libraryArtURLs():
 def _isNetworkPath(url):
     return any((url or '').lower().startswith(p) for p in NETWORK_PROTO)
 
-def prune(dry_run=True, pause_cb=None):
+def prune(dry_run=True, pause_cb=None, textures=None):
     delete_files = REAL_SETTINGS.getSettingBool('Texture_Delete_Files') and not REAL_SETTINGS.getSettingBool('Dry_Run_Enabled')
     referenced = _libraryArtURLs()
     removed = 0
-    for idx, tex in enumerate(getTextures()):
+    rows = getTextures() if textures is None else textures
+    for idx, tex in enumerate(rows):
         if pause_cb and idx % 25 == 0 and not pause_cb(): return removed
         if idx % 50 == 49: xbmc.sleep(20)  # yield flash I/O & GIL on SoC systems
-        url = (tex.get('url') or '').replace('image://', '')
+        raw_url = tex.get('url') or ''
+        url = _unwrapImageURL(raw_url)
         if not _isNetworkPath(url): continue
-        if url in referenced: continue
+        if url in referenced or raw_url in referenced: continue
         if dry_run:
-            tlog('prune [DRY RUN] would remove: %s' % tex.get('url'))
+            tlog('prune [DRY RUN] would remove: %s' % raw_url)
         elif removeTexture(tex.get('id')):
             removed += 1
-            tlog('prune removed texture id %s: %s' % (tex.get('id'), tex.get('url')))
+            tlog('prune removed texture id %s: %s' % (tex.get('id'), raw_url))
             if delete_files and tex.get('cachedurl'):
                 path = 'special://thumbnails/%s' % tex.get('cachedurl')
                 if xbmcvfs.exists(path):
@@ -74,9 +93,10 @@ def prune(dry_run=True, pause_cb=None):
     if dry_run: tlog('prune [DRY RUN] complete')
     return removed
 
-def recache_missing(dry_run=True, pause_cb=None):
+def recache_missing(dry_run=True, pause_cb=None, textures=None, removed_ids=None):
     removed = 0
-    for idx, tex in enumerate(getTextures()):
+    rows = getTextures() if textures is None else textures
+    for idx, tex in enumerate(rows):
         if pause_cb and idx % 25 == 0 and not pause_cb(): return removed
         if idx % 50 == 49: xbmc.sleep(20)  # yield flash I/O & GIL on SoC systems
         cachedurl = tex.get('cachedurl')
@@ -87,9 +107,19 @@ def recache_missing(dry_run=True, pause_cb=None):
             tlog('recache [DRY RUN] would remove stale row: %s' % tex.get('url'))
         elif removeTexture(tex.get('id')):
             removed += 1
+            if removed_ids is not None:
+                removed_ids.add(tex.get('id'))
             tlog('recache removed stale row id %s: %s' % (tex.get('id'), tex.get('url')))
     if dry_run: tlog('recache [DRY RUN] complete')
     return removed
+
+def maintenance(dry_run=True, pause_cb=None):
+    textures = getTextures()
+    removed_ids = set()
+    stale = recache_missing(dry_run=dry_run, pause_cb=pause_cb, textures=textures, removed_ids=removed_ids)
+    surviving = [t for t in textures if t.get('id') not in removed_ids] if removed_ids else textures
+    orphans = prune(dry_run=dry_run, pause_cb=pause_cb, textures=surviving)
+    return stale, orphans
 
 def cache_stats():
     textures = getTextures()

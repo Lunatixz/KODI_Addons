@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="service.kodi.powertoys" version="1.4.4" name="Kodi PowerToys" provider-name="Lunatixz">
+<addon id="service.kodi.powertoys" version="1.4.5" name="Kodi PowerToys" provider-name="Lunatixz">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
         <import addon="script.module.kodi-six" version="0.1.3.1"/>
         <import addon="script.module.simplecache" version="1.0.0"/>
-        <import addon="script.module.infotagger" version="0.0.5"/>
     </requires>
     <extension point="xbmc.service" library="resources/lib/service.py"/>
     <extension point="xbmc.python.script" library="resources/lib/menu.py">
@@ -81,10 +80,16 @@ Sync: broadcasts library refresh to network peers (zeroconf discovery) with conf
 Maintenance: scan-error retry, offline-share alerts, context menu actions (clean show/movie, scan folder, health report).
 All destructive operations honor Dry Run, and file deletion is a separate opt-in.</description>
         <news>
-v1.4.4 (2026-12-24)
+v1.4.5 (2026-12-26)
+- Fix: initialized finished=False before try in _chkUpdate() to prevent UnboundLocalError on SystemExit during shutdown, and broke Service/Monitor/Player reference cycles in _start() teardown to avoid SWIG C++ object leaks
+- Fix: prevented VideoInfoScanner SMB scan loops — added 30min per-path scan cooldown (_recentScans), 15min backoff when scheduled tasks return False, 3s queue spacing for scrapeDirectory, delayed-OnScanStarted guard for _externalScan, and sample/extras exclusion in _unknownMedia()
+- Fix: unwrapped image://%20.../ texture URLs in texture.py and unified maintenance() to fetch Textures.GetTextures once without double-scanning stale rows
+- Fix: manual Programs menu actions now run even if scheduled toggles are off, _removeEpisode/_removeMovie return actual JSON-RPC success, runClean() avoids re-cleaning already-removed movies, and markWatched() batches WatchedUpdate sync to peers
+- Fix: dynamic webserver start/stop/port-reload on settings change (sync_server), SyncManager outbox failure/TTL caps, dynamic local IP refresh, and removed dead default.py / unused infotagger dependency
 - Fix: Container.Refresh no longer fires repeatedly and flashes the screen — fixed _pending peer lookup bug in SyncManager, deduplicated peer endpoints, added local instance ID + multi-NIC IP filtering, increased scan-quiet/broadcast debounce, and added a 30s cooldown + playback/screensaver/scan deferral for local Container.Refresh
 - Fix: peer sync now propagates newly discovered content from scheduled/share-recovery scans to all PowerToys instances without duplicates, checks fresh library state (non-cached), and refreshes UI on shared MySQL peers when the item is already in the shared DB
 - Fix: TV scan/refresh no longer queues non-directory files, helper folders, virtual Kodi paths (sources://, videodb://, etc.), or unnormalized/invalid IDs that could cause Kodi to scan a source/file path and attach a TV show thumbnail to a UI ListItem source path
+- Fix: removed Service.__del__ teardown ImportError, added try/finally pDialog cleanup on abort in cleanTV/cleanMovies, eased remaining 10ms loops, shortened @cacheit library TTL to 5min, collected all matching TV/movie sources in _detectSources(), kept warnings/errors visible in kodi.log, excluded non-video archives/playlists in getVideoExtensions(), and synced webserver version string
 - Fix: added Scraper_Interval_HOURS (default 1h) so new media is picked up promptly, multipath:// source expansion, deeper nested folder scanning (TV depth 3 / Movies depth 2), non-short-circuiting multi-source scans, SyncManager auto-start on settings change, port-aware self-skip, and raised sync outbox cap to 250
 - Add: multi-source TV/Movie path support (comma or pipe-separated), manual peer addresses (Sync_Manual_Peers) for non-mDNS subnets, episode/season artwork protection in texture pruning, /sync &amp; /api/v1/sync web status endpoints, and automated unittest suite
 - Fix: folder scraping now detects new episodes/seasons inside existing TV show folders, handles loose movie files by scanning their parent directory (instead of passing a file path to VideoLibrary.Scan), filters video files via xbmc.getSupportedMedia('video'), and uses fresh library queries

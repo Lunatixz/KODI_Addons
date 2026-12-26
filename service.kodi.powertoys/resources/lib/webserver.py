@@ -242,7 +242,7 @@ def _hdr_hints(filename):
     return [h for h, pat in _HDR_HINTS if pat.search(name)]
 
 class PowerToysHandler(BaseHTTPRequestHandler):
-    server_version = 'PowerToys/1.3.7'
+    server_version = 'PowerToys/%s' % ADDON_VERSION
 
     def log_message(self, fmt, *args):
         log('webserver: %s - %s' % (self.address_string(), fmt % args))
@@ -650,22 +650,25 @@ class PowerToysHTTPServer(ThreadingHTTPServer):
 
 _server = None
 _thread = None
+_server_port = None
 
 def start_server(service):
-    global _server, _thread
+    global _server, _thread, _server_port
     if _server: return
     port = REAL_SETTINGS.getSettingInt('WebServer_Port') or 9095
     try:
         _server = PowerToysHTTPServer(('0.0.0.0', port), service)
+        _server_port = port
         _thread = threading.Thread(target=_server.serve_forever, daemon=True)
         _thread.start()
         log('webserver started on port %d' % port)
     except Exception as e:
         log('webserver failed to start: %s' % e, xbmc.LOGERROR)
         _server = None
+        _server_port = None
 
 def stop_server():
-    global _server, _thread
+    global _server, _thread, _server_port
     if _server:
         try:
             _server.shutdown()   # stops the accept loop only; handler threads are daemons
@@ -674,4 +677,15 @@ def stop_server():
             log('webserver stop error: %s' % e, xbmc.LOGWARNING)
         _server = None
         _thread = None
+        _server_port = None
         log('webserver stopped')
+
+def sync_server(service):
+    enabled = REAL_SETTINGS.getSettingBool('WebServer_Enabled')
+    port = REAL_SETTINGS.getSettingInt('WebServer_Port') or 9095
+    if enabled and (_server is None or _server_port != port):
+        if _server is not None:
+            stop_server()
+        start_server(service)
+    elif not enabled and _server is not None:
+        stop_server()

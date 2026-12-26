@@ -19,8 +19,8 @@
 from globals import *
 from cqueue  import CustomQueue
 from zeroconf import Zeroconf, ServiceBrowser
-from texture import prune, recache_missing, cache_stats, format_size
-from webserver import start_server as startWebServer, stop_server as stopWebServer
+from texture import prune, recache_missing, maintenance as texture_maintenance, cache_stats, format_size
+from webserver import start_server as startWebServer, stop_server as stopWebServer, sync_server as syncWebServer
 import socket, urllib.request, threading, gc, ctypes
 
 class Player(xbmc.Player):
@@ -111,7 +111,7 @@ class Player(xbmc.Player):
         try:    return self.getPlayerTime() - self.getPlayedTime()
         except: return (self.getTimeLabel('TimeRemaining') or -1)
 
-    def getTimeLabel(self, prop: str='TimeRemaining') -> Union[int, float]:
+    def getTimeLabel(self, prop='TimeRemaining'):
         if self.isPlaying(): return timeString2Seconds(getInfoLabel('%s(hh:mm:ss)'%(prop),'Player'))
         return -1
 
@@ -126,13 +126,16 @@ class Monitor(xbmc.Monitor):
 
     def onSettingsChanged(self):
         refreshDebugSetting()
-        if self.service and hasattr(self.service, 'sync'):
-            if self.service.sync.zeroconf is None and (
-                REAL_SETTINGS.getSettingBool('Sync_Enabled') or REAL_SETTINGS.getSettingBool('WebServer_Enabled')
-            ):
-                self.service.sync.start()
-            else:
-                self.service.sync.load_manual_peers()
+        if self.service:
+            syncWebServer(self.service)
+            if hasattr(self.service, 'sync'):
+                self.service.sync.refresh_network(force=True)
+                if self.service.sync.zeroconf is None and (
+                    REAL_SETTINGS.getSettingBool('Sync_Enabled') or REAL_SETTINGS.getSettingBool('WebServer_Enabled')
+                ):
+                    self.service.sync.start()
+                else:
+                    self.service.sync.load_manual_peers()
 
     def _toastIfPlaying(self):
         # queued context work waits silently in the queue otherwise - say so up front
@@ -150,13 +153,20 @@ class Monitor(xbmc.Monitor):
                 payload = json.loads(data) if isinstance(data, str) else (data or {})
                 sync = getattr(self.service, 'sync', None)
                 local_ips = sync._local_ips if sync else set()
-                from_self = ((payload.get('instance') and payload.get('instance') == self.service.pid) or
-                             (payload.get('ip') and payload.get('ip') in local_ips))
+                inst = payload.get('instance')
+                if inst:
+                    from_self = (inst == self.service.pid)
+                else:
+                    local_port = sync._local_web_port if sync else 8080
+                    from_self = bool(payload.get('ip') in local_ips and (payload.get('port') or 8080) == local_port)
                 if from_self:
                     self.log("Refresh originated on this instance - skipping local Container.Refresh")
                 else:
                     self.service.requestLocalRefresh()
                 self._confirm(data, "RefreshConfirmed")
+            elif method.endswith(".WakePeers"):
+                if hasattr(self.service, 'sync'):
+                    self.service.sync.wake_peers()
             elif method.endswith(".RefreshConfirmed") or method.endswith(".SyncConfirmed"):
                 self.log("Peer %s" % method.split('.')[-1])
                 if hasattr(self.service, 'sync'):
@@ -168,27 +178,29 @@ class Monitor(xbmc.Monitor):
             elif method.endswith(".HealthReport"):
                 threading.Thread(target=self.service.healthReport, daemon=True).start()
             elif method.endswith(".RunScraper"):
-                if hasattr(self.service, 'sync'): self.service.sync.queue_msg('ScanLibrary', {'path': None})
-                if REAL_SETTINGS.getSettingBool('Scraper_Enabled') and not self.service.isRunning:
+                if not self.service.isRunning:
                     self.service._que(self.service.runScraper, 2, True)  # True: manual menu run
+                    self._toastIfPlaying()
             elif method.endswith(".RunRefresh"):
-                if REAL_SETTINGS.getSettingBool('Refresh_Enabled'):
-                    self.service._que(self.service.runRefresh, 2, True)  # True: manual menu run
+                self.service._que(self.service.runRefresh, 2, True)  # True: manual menu run
+                self._toastIfPlaying()
             elif method.endswith(".RunClean"):
                 self.service._que(self.service.runClean, 3, True)  # True: manual menu run
+                self._toastIfPlaying()
             elif method.endswith(".RunTexture"):
-                if REAL_SETTINGS.getSettingBool('Texture_Enabled'):
-                    self.service._que(self.service.runTexture, 3, True)  # True: manual menu run
+                self.service._que(self.service.runTexture, 3, True)  # True: manual menu run
+                self._toastIfPlaying()
             elif method.endswith(".RunBackup"):
-                if REAL_SETTINGS.getSettingBool('Backup_Enabled'):
-                    self.service._que(self.service.runBackup, 3, True)  # True: manual menu run
+                self.service._que(self.service.runBackup, 3, True)  # True: manual menu run
+                self._toastIfPlaying()
             elif method.endswith(".RunMusic"):
-                if REAL_SETTINGS.getSettingBool('Music_Enabled'):
-                    self.service._que(self.service.runMusic, 3, True)  # True: manual menu run
+                self.service._que(self.service.runMusic, 3, True)  # True: manual menu run
+                self._toastIfPlaying()
             elif method.endswith(".RunCacheClean"):
                 threading.Thread(target=self.service.runCacheClean, daemon=True).start()
             elif method.endswith(".RunFreeRam"):
                 self.service._que(self.service.runRamFree, 3)
+                self._toastIfPlaying()
             elif method.endswith(".CleanTVShow"):
                 try:
                     tvshowid = int((json.loads(data) if isinstance(data, str) else (data or {})).get('tvshowid', -1))
@@ -258,12 +270,13 @@ class Monitor(xbmc.Monitor):
                     path = payload.get('path')
                     if path:
                         if hasattr(self.service, 'sync'): self.service.sync.queue_msg('ScanLibrary', {'path': path})
-                        self.service._que(self.service.scrapeDirectory, 2, path)
+                        self.service._que(self.service.scrapeDirectory, 2, path, None, False, True)
                 except Exception as e: self.log('ScanFolder error: %s' % e, xbmc.LOGWARNING)
         elif method == "VideoLibrary.OnScanStarted":
             self.service._externalScan = (
                 not self.service.isRunning and
-                getattr(self.service.queue, 'current_task', None) != 'scrapeDirectory'
+                getattr(self.service.queue, 'current_task', None) != 'scrapeDirectory' and
+                (time.time() - getattr(self.service, '_lastScanFinish', 0)) > 5
             )
             self.service._scanPaths.clear()
             if hasattr(self.service, 'cache'):  # report counts went stale
@@ -349,26 +362,32 @@ class Monitor(xbmc.Monitor):
             if self._peerTokenSeen(token):
                 self._confirm(data, "SyncConfirmed"); return
             items = payload.get('items') or {}
-            if items: self.service._suppressWatchPush = time.time() + 2  # suppress echo before applying
             applied = 0
-            for f, st in items.items():
-                try:
-                    # newest-lastplayed-wins: skip only when both sides have lastplayed and local is strictly newer
-                    local_lp = sendJSON({"method":"Files.GetFileDetails","params":{"file":f,"media":"video",
-                                        "properties":["lastplayed"]}}).get('result',{}).get('filedetails',{}).get('lastplayed')
-                    inc_lp = st.get('lastplayed')
-                    if local_lp and inc_lp and str(local_lp) > str(inc_lp):
-                        self.log('WatchedUpdate: local lastplayed newer, skipping %s' % f)
-                        continue
-                    params = {"file": f, "media": "video",
-                              "playcount": st.get('playcount', 0),
-                              "lastplayed": st.get('lastplayed'),
-                              "resume": st.get('resume')}
-                    if sendJSON({"method":"Files.SetFileDetails","params":params}).get('result') == 'OK':
-                        applied += 1
-                except Exception as fe:
-                    self.log('WatchedUpdate item failed (%s): %s' % (f, fe), xbmc.LOGWARNING)
-            if applied: self.log('WatchedUpdate: applied %d/%d from peer' % (applied, len(items)))
+            try:
+                for f, st in items.items():
+                    self.service._suppressWatchPush = time.time() + 5  # keep suppression alive across large batches
+                    try:
+                        # newest-lastplayed-wins: skip only when both sides have lastplayed and local is strictly newer
+                        local_lp = sendJSON({"method":"Files.GetFileDetails","params":{"file":f,"media":"video",
+                                            "properties":["lastplayed"]}}).get('result',{}).get('filedetails',{}).get('lastplayed')
+                        inc_lp = st.get('lastplayed')
+                        if local_lp and inc_lp and str(local_lp) > str(inc_lp):
+                            self.log('WatchedUpdate: local lastplayed newer, skipping %s' % f)
+                            continue
+                        params = {"file": f, "media": "video",
+                                  "playcount": st.get('playcount', 0),
+                                  "lastplayed": st.get('lastplayed'),
+                                  "resume": st.get('resume')}
+                        if sendJSON({"method":"Files.SetFileDetails","params":params}).get('result') == 'OK':
+                            applied += 1
+                    except Exception as fe:
+                        self.log('WatchedUpdate item failed (%s): %s' % (f, fe), xbmc.LOGWARNING)
+            finally:
+                if items:
+                    self.service._suppressWatchPush = time.time() + 3
+            if applied:
+                self.log('WatchedUpdate: applied %d/%d from peer' % (applied, len(items)))
+                self.service.requestLocalRefresh()
             if token: self._confirm(data, "SyncConfirmed")
         except Exception as e:
             self.log('WatchedUpdate error: %s' % e, xbmc.LOGWARNING)
@@ -377,13 +396,14 @@ class Monitor(xbmc.Monitor):
         try:
             payload = json.loads(data) if isinstance(data, str) else (data or {})
             cb_ip, cb_port, token = payload.get('ip'), payload.get('port'), payload.get('token')
-            if not (cb_ip and token): return
+            if not (cb_ip and token) or cb_ip == '127.0.0.1': return
             confirm = {"jsonrpc":"2.0","method":"JSONRPC.NotifyAll",
                        "params":{"sender":ADDON_ID,"message":message,"data":{"token":token}},
                        "id":"kodi.powertoys.sync"}
             url = 'http://%s:%d/jsonrpc' % (cb_ip, cb_port or 8080)
             req = authRequest(url, confirm)
-            urllib.request.urlopen(req, timeout=5)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
             self.log('Confirmed (%s) to %s:%s' % (message, cb_ip, cb_port))
         except Exception as e:
             self.log('Failed to confirm %s: %s' % (message, e), xbmc.LOGWARNING)
@@ -394,6 +414,8 @@ class SyncManager:
     REFRESH_QUIET = 15     # seconds with no scan-finished event before a coalesced refresh goes out
     CONFIRM_TIMEOUT = 15
     MAX_RETRIES = 2
+    MAX_OUTBOX_FAILS = 10
+    OUTBOX_TTL = 7 * 86400
 
     def __init__(self, service=None):
         self.log('SyncManager.__init__')
@@ -409,6 +431,7 @@ class SyncManager:
         self._lock = threading.Lock()
         self._local_ip = self._get_local_ip()
         self._local_ips = self._get_local_ips()
+        self._ip_check_ts = time.time()
         self._web_port_cache = (0, 8080)
         self._pending = {}   # token -> {peer, ip, port, ts, retries} (refresh confirm path)
         self._token = 0
@@ -517,6 +540,18 @@ class SyncManager:
             pass
         return ips
 
+    def refresh_network(self, force=False):
+        now = time.time()
+        if not force and self._local_ip != '127.0.0.1' and (now - self._ip_check_ts) < 300:
+            return self._local_ip
+        self._ip_check_ts = now
+        ip = self._get_local_ip()
+        if ip != self._local_ip:
+            self.log('Local IP updated: %s -> %s' % (self._local_ip, ip))
+            self._local_ip = ip
+        self._local_ips = self._get_local_ips()
+        return self._local_ip
+
     @property
     def _local_web_port(self):
         now = time.time()
@@ -597,13 +632,25 @@ class SyncManager:
         now = time.time()
         if not REAL_SETTINGS.getSettingBool('Sync_Enabled'):
             return
+        self.refresh_network()
         with self._lock:
             entries = list(self._entries)
         done = False
         for e in entries:
+            if now - e.get('ts', now) > self.OUTBOX_TTL:
+                with self._lock:
+                    if e in self._entries:
+                        self._entries.remove(e)
+                        done = True
+                self.log('Entry %d (%s) expired TTL, dropping' % (e['id'], e['msg']))
+                continue
             all_done = True
             for name, t in list(e['targets'].items()):
                 if t['delivered']:
+                    continue
+                if t['fails'] >= self.MAX_OUTBOX_FAILS:
+                    t['delivered'] = True
+                    self.log('Giving up on %s for entry %d (%s) after %d failures' % (name, e['id'], e['msg'], t['fails']), xbmc.LOGWARNING)
                     continue
                 all_done = False
                 if now < t['next']:
@@ -612,6 +659,11 @@ class SyncManager:
                     continue  # awaiting ack
                 if t['sent_ts']:  # ack timed out -> resend with backoff
                     t['fails'] += 1
+                    if t['fails'] >= self.MAX_OUTBOX_FAILS:
+                        t['delivered'] = True
+                        all_done = all(x['delivered'] for x in e['targets'].values())
+                        self.log('Giving up on %s for entry %d (%s) after %d ack timeouts' % (name, e['id'], e['msg'], t['fails']), xbmc.LOGWARNING)
+                        continue
                     t['next'] = now + min(15 * (2 ** min(t['fails'], 6)), 900)
                     t['sent_ts'] = None
                     self.log('No ack from %s for entry %d, retry %d in %ds' % (name, e['id'], t['fails'], int(t['next'] - now)))
@@ -628,14 +680,15 @@ class SyncManager:
     def _deliver(self, eid, msg, payload, name, t):
         try:
             data = dict(payload or {})
-            data.update({'ip': self._local_ip, 'port': self._local_web_port, 'token': t['token'],
+            data.update({'ip': self.refresh_network(), 'port': self._local_web_port, 'token': t['token'],
                          'instance': self.service.pid if self.service else ''})
             cmd = {"jsonrpc":"2.0","method":"JSONRPC.NotifyAll",
                    "params":{"sender":ADDON_ID,"message":msg,"data":data},
                    "id":"kodi.powertoys.sync"}
             url = 'http://%s:%d/jsonrpc' % (t['ip'], t['port'])
             req = authRequest(url, cmd)
-            urllib.request.urlopen(req, timeout=5)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
             with self._lock:
                 t['sent_ts'] = time.time()
             self.log('%s sent to %s:%s, awaiting confirm (token %s)' % (msg, t['ip'], t['port'], t['token']))
@@ -780,25 +833,26 @@ class SyncManager:
             seen_endpoints.add(endpoint)
             self._send_refresh(name, peer['ip'], peer['port'])
 
-    def _send_refresh(self, name, ip, port):
+    def _send_refresh(self, name, ip, port, retries=0):
         self._token += 1
         token = '%s:%d:%d' % (ip, port, self._token)
         try:
             cmd = {"jsonrpc":"2.0","method":"JSONRPC.NotifyAll",
                    "params":{"sender":ADDON_ID,"message":"RefreshLibrary",
-                             "data":{"ip":self._local_ip,"port":self._local_web_port,"token":token,
+                             "data":{"ip":self.refresh_network(),"port":self._local_web_port,"token":token,
                                      "instance":self.service.pid if self.service else ""}},
                    "id":"kodi.powertoys.sync"}
             url = 'http://%s:%d/jsonrpc' % (ip, port)
             req = authRequest(url, cmd)
-            response = urllib.request.urlopen(req, timeout=5)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
             with self._lock:
-                self._pending[token] = {'peer':name,'ip':ip,'port':port,'ts':time.time(),'retries':0}
+                self._pending[token] = {'peer':name,'ip':ip,'port':port,'ts':time.time(),'retries':retries}
             self.log('Refresh sent to %s:%d, awaiting confirm (token %s)' % (ip, port, token))
         except Exception as e:
             self.log('Failed to send refresh to %s:%d: %s' % (ip, port, e), xbmc.LOGWARNING)
             with self._lock:
-                self._pending[token] = {'peer':name,'ip':ip,'port':port,'ts':time.time(),'retries':1}
+                self._pending[token] = {'peer':name,'ip':ip,'port':port,'ts':time.time(),'retries':retries + 1}
 
     def _retry_stale(self):
         now = time.time()
@@ -812,7 +866,7 @@ class SyncManager:
                 self.log('Giving up on %s after %d retries' % (entry['peer'], entry['retries']))
             else:
                 self.log('Retrying %s (attempt %d)' % (entry['peer'], entry['retries']+1))
-                self._send_refresh(entry['peer'], entry['ip'], entry['port'])
+                self._send_refresh(entry['peer'], entry['ip'], entry['port'], entry['retries'] + 1)
 
 class Service(object):
     cache = SimpleCache()
@@ -840,10 +894,9 @@ class Service(object):
         self._sourceCache = {}       # root_share -> (ts, up) to avoid redundant SMB/NFS stats
         self._externalScan = False
         self._scanPaths = set()
+        self._recentScans = {}       # pathKey -> ts cooldown to prevent scan loops
+        self._lastScanFinish = 0
 
-    def __del__(self):
-        self._save()
-        
     def log(self, msg, level=xbmc.LOGDEBUG):
         log('%s: %s'%(self.__class__.__name__,msg),level)
 
@@ -888,28 +941,54 @@ class Service(object):
             stopWebServer()
             self.sync.stop()
             self._save()
+            # break Service <-> Monitor <-> Player cycles so Kodi frees SWIG C++ objects cleanly
+            if getattr(self, 'player', None):
+                self.player.playingItem = None
+                self.player.monitor = None
+                self.player.service = None
+            if getattr(self, 'monitor', None):
+                self.monitor.player = None
+                self.monitor.service = None
+            self.sync.service = None
+            self.queue.service = None
+            self.queue.monitor = None
 
     def _detectSources(self):
         if REAL_SETTINGS.getSetting('Scraper_TV_Folder') and REAL_SETTINGS.getSetting('Scraper_Movie_Folder'): return
         sources = sendJSON({"method":"Files.GetSources","params":{"media":"video"}}).get('result',{}).get('sources',[])
         self.log('_detectSources, kodi video sources = %s' % [(s.get('label'),s.get('file')) for s in sources])
         tv_kw, movie_kw = ('tv','show','series','season'), ('movie','film')
+        tv_found, mv_found = [], []
         for src in sources:
             label = (src.get('label') or '').lower()
             path  = (src.get('file')  or '').lower()
             text  = '%s %s' % (label, path)
-            if not REAL_SETTINGS.getSetting('Scraper_TV_Folder') and any(k in text for k in tv_kw) and not any(k in text for k in movie_kw):
-                REAL_SETTINGS.setSetting('Scraper_TV_Folder', src.get('file',''))
-                self.log('_detectSources, set TV source: %s' % src.get('file'))
-            elif not REAL_SETTINGS.getSetting('Scraper_Movie_Folder') and any(k in text for k in movie_kw) and not any(k in text for k in tv_kw):
-                REAL_SETTINGS.setSetting('Scraper_Movie_Folder', src.get('file',''))
-                self.log('_detectSources, set movie source: %s' % src.get('file'))
+            fpath = src.get('file', '')
+            if not fpath: continue
+            if any(k in text for k in tv_kw) and not any(k in text for k in movie_kw):
+                tv_found.append(fpath)
+            elif any(k in text for k in movie_kw) and not any(k in text for k in tv_kw):
+                mv_found.append(fpath)
+        if not REAL_SETTINGS.getSetting('Scraper_TV_Folder') and tv_found:
+            REAL_SETTINGS.setSetting('Scraper_TV_Folder', '|'.join(tv_found))
+            self.log('_detectSources, set TV sources: %s' % tv_found)
+        if not REAL_SETTINGS.getSetting('Scraper_Movie_Folder') and mv_found:
+            REAL_SETTINGS.setSetting('Scraper_Movie_Folder', '|'.join(mv_found))
+            self.log('_detectSources, set movie sources: %s' % mv_found)
 
     def _save(self):
+        existing_groups = {
+            frozenset(m.get('movieid') for m in g if isinstance(m, dict) and m.get('movieid') is not None)
+            for g in (self._tasks.get('cleanMovies') or []) if isinstance(g, list)
+        }
         for func_name, args in self.queue.snapshot():
             if   func_name == 'scrapeDirectory': self._tasks.setdefault('scrapeDirectory',set()).add(args[0])
             elif func_name == 'cleanTV':         self._tasks.setdefault('cleanTV',set()).add(args[0])
-            elif func_name == 'cleanMovies':     self._tasks.setdefault('cleanMovies',list()).append(args[0])
+            elif func_name == 'cleanMovies' and isinstance(args[0], list):
+                gkey = frozenset(m.get('movieid') for m in args[0] if isinstance(m, dict) and m.get('movieid') is not None)
+                if gkey and gkey not in existing_groups:
+                    existing_groups.add(gkey)
+                    self._tasks.setdefault('cleanMovies',list()).append(args[0])
             elif func_name == 'refreshTVshow':   self._tasks.setdefault('refreshTVshow',set()).add(tuple(args))
             elif func_name == 'refreshMovie':    self._tasks.setdefault('refreshMovie',set()).add(tuple(args))
         self.log('_save tasks = %s'%(dict([(key,len(value)) for key, value in list(self._tasks.items())])))
@@ -955,10 +1034,10 @@ class Service(object):
         epoch    = int(time.time())
         runevery = days * 86400
         if epoch >= nxrun:
+            finished = False
             try: 
                 finished = func(*args, **kwargs)
             except Exception as e: 
-                finished = False
                 self.log('_chkUpdate, failed! %s'%(e), xbmc.LOGERROR)
             finally:
                 if finished: 
@@ -966,6 +1045,9 @@ class Service(object):
                     self._nextRun[fname] = nxt
                     self.log('_chkUpdate, func = %s, next run in %s days, finished = %s' % (fname, days, finished))
                     self.cache.set(fname, nxt, checksum=ADDON_VERSION, expiration=datetime.timedelta(days=28))
+                else:
+                    # Back off 15 minutes on failure instead of retrying every 5s
+                    self._nextRun[fname] = epoch + 900
         yield
          
     def _pauseWhilePlaying(self):
@@ -1071,27 +1153,37 @@ class Service(object):
     def getDirectory(self, path):
         return getDirectory(path)
     
-    @cacheit(expiration=datetime.timedelta(days=REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')))
+    @cacheit(expiration=datetime.timedelta(minutes=5))
     def getTVshows(self):
         return getTVshows()
     
-    @cacheit(expiration=datetime.timedelta(days=REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')))
+    @cacheit(expiration=datetime.timedelta(minutes=5))
     def getMovies(self):
         return getMovies()
     
-    @cacheit(expiration=datetime.timedelta(days=REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')))
+    @cacheit(expiration=datetime.timedelta(minutes=5))
     def getEpisodes(self, tvshowid):
         return getEpisodes(tvshowid)
 
-    def scrapeDirectory(self, path, show_dialog=None, from_peer=False):
+    def scrapeDirectory(self, path, show_dialog=None, from_peer=False, force=False):
         if not path or path.lower().startswith(('sources://', 'videodb://', 'library://', 'plugin://', 'addons://', 'special://')):
             self.log('scrapeDirectory, skipping virtual/invalid path [%s]' % (path), xbmc.LOGWARNING)
             return
+        pkey = self._pathKey(path)
+        now = time.time()
+        if not force and pkey in self._recentScans and (now - self._recentScans[pkey]) < 1800:
+            self.log('scrapeDirectory, cooldown active for [%s]' % path)
+            return
+        self._recentScans[pkey] = now
+        if len(self._recentScans) > 500:
+            cutoff = now - 1800
+            self._recentScans = {k: v for k, v in self._recentScans.items() if v >= cutoff}
         if not from_peer and hasattr(self, 'sync'):
             self.sync.queue_msg('ScanLibrary', {'path': path})
         if show_dialog is None: show_dialog = REAL_SETTINGS.getSettingBool('Scraper_Show_Dialog')
         self.log('scrapeDirectory, scraping [%s]'%(path))
         if sendJSON({"method":"VideoLibrary.Scan","params":{"directory":path,"showdialogs":show_dialog}}).get('result') == "OK":
+            if self.monitor.waitForAbort(0.5): return  # give Kodi a moment to enter scanning state
             waited = 0.0
             while not self.monitor.abortRequested():
                 if   self.monitor.waitForAbort(1.0): break
@@ -1103,6 +1195,7 @@ class Service(object):
                         break
                     self.log('scrapeDirectory, waiting for scraper to finish...')
                 else: break
+        self._lastScanFinish = time.time()
         self.log('scrapeDirectory, finished!')
 
     def _expandMultipath(self, path):
@@ -1128,6 +1221,11 @@ class Service(object):
         try:
             tv_paths = self._sourcePaths('Scraper_TV_Folder')
             mv_paths = self._sourcePaths('Scraper_Movie_Folder')
+            if not (tv_paths or mv_paths):
+                self.log('runScraper, no TV or Movie source paths configured', xbmc.LOGWARNING)
+                if manual:
+                    notification('No TV or Movie source folders configured in settings', icon=xbmcgui.NOTIFICATION_WARNING)
+                return False
             shows  = getTVshows() or []
             movies = getMovies()  or []
             if manual: pDialog.update(message='Scanning TV sources...')
@@ -1223,45 +1321,45 @@ class Service(object):
             pDialog = xbmcgui.DialogProgressBG()
             pDialog.create(ADDON_NAME, 'Cleaning TV library entries...')
 
-        for eidx, episode in enumerate(episodes):
-            percent = int((eidx / len(episodes)) * 100) if len(episodes) > 0 else 0
-            if self.monitor.waitForAbort(0.05): return False
-            elif not self._pauseWhilePlaying(): return False
-            elif not episode: continue
-            elif not xbmcvfs.exists(episode.get('file', '')):
-                self.log('cleanTV, episode file no longer exists: %s' % episode.get('file'))
-                if pDialog: pDialog.update(percent, message="%s %s\nAbandoned: %s" % (message,episode.get('showtitle',tvshowid),episode.get('label', '')))
-                rm(episode.get('episodeid'), episode.get('file'), "cleanTV (Missing File)")
-            else:
-                if episode.get('episode_key') in processed: continue
-                shadow_copies = sorted(duplicates.get(episode.get('episode_key'),{}), key=lambda x: self.get_stream_weight(x.get('file', '')), reverse=True)
-                if shadow_copies:
-                    processed.add(episode.get('episode_key'))
-                    self.log("cleanTV, episode = %s, shadow_copies = %s" % (episode.get('label'), len(shadow_copies)))
-                    master_copy = shadow_copies.pop(0) #duplicate we want to keep weighted by quality keywords.
-                    for sidx, shadow_copy in enumerate(shadow_copies):
-                        if not shadow_copy: continue
-                        elif self.monitor.waitForAbort(0.01): return False
-                        if pDialog: pDialog.update(int((sidx / len(shadow_copies)) * 100) if len(shadow_copies) > 0 else 0, message="%s %s\nDuplicates: %s" % (message,episode.get('showtitle',tvshowid),shadow_copy.get('label', '')))
+        try:
+            for eidx, episode in enumerate(episodes):
+                percent = int((eidx / len(episodes)) * 100) if len(episodes) > 0 else 0
+                if self.monitor.waitForAbort(0.05): return False
+                elif not self._pauseWhilePlaying(): return False
+                elif not episode: continue
+                elif not xbmcvfs.exists(episode.get('file', '')):
+                    self.log('cleanTV, episode file no longer exists: %s' % episode.get('file'))
+                    if pDialog: pDialog.update(percent, message="%s %s\nAbandoned: %s" % (message,episode.get('showtitle',tvshowid),episode.get('label', '')))
+                    rm(episode.get('episodeid'), episode.get('file'), "cleanTV (Missing File)")
+                else:
+                    if episode.get('episode_key') in processed: continue
+                    shadow_copies = sorted(duplicates.get(episode.get('episode_key'),{}), key=lambda x: self.get_stream_weight(x.get('file', '')), reverse=True)
+                    if shadow_copies:
+                        processed.add(episode.get('episode_key'))
+                        self.log("cleanTV, episode = %s, shadow_copies = %s" % (episode.get('label'), len(shadow_copies)))
+                        master_copy = shadow_copies.pop(0) #duplicate we want to keep weighted by quality keywords.
+                        for sidx, shadow_copy in enumerate(shadow_copies):
+                            if not shadow_copy: continue
+                            elif self.monitor.waitForAbort(0.05): return False
+                            if pDialog: pDialog.update(int((sidx / len(shadow_copies)) * 100) if len(shadow_copies) > 0 else 0, message="%s %s\nDuplicates: %s" % (message,episode.get('showtitle',tvshowid),shadow_copy.get('label', '')))
 
-                        #todo playcount shadow_copy and add to master_copy?
-                        if not xbmcvfs.exists(shadow_copy.get('file')):
-                            self.log('cleanTV, shadow entry file no longer exists: %s' % shadow_copy.get('file'))
-                            rm(shadow_copy.get('episodeid'), shadow_copy.get('file'), "cleanTV (Missing File)")
+                            if not xbmcvfs.exists(shadow_copy.get('file')):
+                                self.log('cleanTV, shadow entry file no longer exists: %s' % shadow_copy.get('file'))
+                                rm(shadow_copy.get('episodeid'), shadow_copy.get('file'), "cleanTV (Missing File)")
 
-                        elif master_copy.get('file','-1') == shadow_copy.get('file','0'):
-                            if master_copy.get('episode') != shadow_copy.get('episode'):
-                                self.log('cleanTV, skipping multi-episode stack tracking link: %s' % shadow_copy.get('file'))
-                                continue
-                            elif master_copy.get('episodeid',-1) != shadow_copy.get('episodeid'):
-                                self.log('cleanTV, duplicate shadow entry detected: %s' % shadow_copy.get('file'))
-                                rm(shadow_copy.get('episodeid'), shadow_copy.get('file'), "cleanTV (Shadow Duplicate)")
+                            elif master_copy.get('file','-1') == shadow_copy.get('file','0'):
+                                if master_copy.get('episode') != shadow_copy.get('episode'):
+                                    self.log('cleanTV, skipping multi-episode stack tracking link: %s' % shadow_copy.get('file'))
+                                    continue
+                                elif master_copy.get('episodeid',-1) != shadow_copy.get('episodeid'):
+                                    self.log('cleanTV, duplicate shadow entry detected: %s' % shadow_copy.get('file'))
+                                    rm(shadow_copy.get('episodeid'), shadow_copy.get('file'), "cleanTV (Shadow Duplicate)")
 
-                        elif master_copy.get('file','-1') != shadow_copy.get('file','0'):
-                            self.log('cleanTV, duplicate entry detected: %s' % shadow_copy.get('file'))
-                            rm(shadow_copy.get('episodeid'), shadow_copy.get('file'), "cleanTV (Physical Duplicate)")
-
-        if pDialog: pDialog.close()
+                            elif master_copy.get('file','-1') != shadow_copy.get('file','0'):
+                                self.log('cleanTV, duplicate entry detected: %s' % shadow_copy.get('file'))
+                                rm(shadow_copy.get('episodeid'), shadow_copy.get('file'), "cleanTV (Physical Duplicate)")
+        finally:
+            if pDialog: pDialog.close()
         if feedback: self._cleanFeedback(attempts, removed)
         return True
 
@@ -1286,35 +1384,36 @@ class Service(object):
         message = '[DRY RUN] Processing:' if REAL_SETTINGS.getSettingBool('Dry_Run_Enabled') else 'Processing:'
         shadow_copies = sorted(list(movies), key=lambda x: self.get_stream_weight(x.get('file', '')), reverse=True)
         master_copy   = None
-        while not self.monitor.abortRequested():
-            if not shadow_copies: break
-            master_copy = shadow_copies.pop(0)
-            if xbmcvfs.exists(master_copy.get('file')): break
-            else: 
-                self.log('cleanMovies, movie file no longer exists: %s' % master_copy.get('file'))
-                rm(master_copy.get('movieid'), master_copy.get('file'), "cleanMovies (Missing File)")
-        if master_copy:
-            self.log("cleanMovies, duplicate movies detected (%s) - %s" % (len(movies), master_copy.get('label')))
-            for midx, movie in enumerate(shadow_copies):
-                percent = int((midx / len(shadow_copies)) * 100) if len(shadow_copies) > 0 else 0
-                if self.monitor.waitForAbort(0.05): return False
-                elif not self._pauseWhilePlaying(): return False
-                elif not movie: continue
-                elif not xbmcvfs.exists(movie.get('file')):
-                    self.log('cleanMovies, movie file no longer exists: %s' % movie.get('file'))
-                    if pDialog: pDialog.update(percent, message="%s\nAbandoned: %s" % (message,movie.get('label','')))
-                    rm(movie.get('movieid'), movie.get('file'), "cleanMovies (Missing File)")
-                else:
-                    if pDialog: pDialog.update(percent, message="Processing: %s" % movie.get('label', ''))
-                    if master_copy.get('movieid',-1) != movie.get('movieid'):
-                        if master_copy.get('file','-1') == movie.get('file','0'):
-                            self.log('cleanMovies, duplicate shadow entry detected: %s' % master_copy.get('file'))
-                            rm(movie.get('movieid'), movie.get('file'), "cleanMovies (Shadow copy)")
-                        else:
-                            self.log('cleanMovies, physical duplicate detected: %s' % movie.get('file'))
-                            rm(movie.get('movieid'), movie.get('file'), "cleanMovies (Physical Duplicate)")
-                            
-        if pDialog: pDialog.close()
+        try:
+            while not self.monitor.abortRequested():
+                if not shadow_copies: break
+                master_copy = shadow_copies.pop(0)
+                if xbmcvfs.exists(master_copy.get('file')): break
+                else: 
+                    self.log('cleanMovies, movie file no longer exists: %s' % master_copy.get('file'))
+                    rm(master_copy.get('movieid'), master_copy.get('file'), "cleanMovies (Missing File)")
+            if master_copy:
+                self.log("cleanMovies, duplicate movies detected (%s) - %s" % (len(movies), master_copy.get('label')))
+                for midx, movie in enumerate(shadow_copies):
+                    percent = int((midx / len(shadow_copies)) * 100) if len(shadow_copies) > 0 else 0
+                    if self.monitor.waitForAbort(0.05): return False
+                    elif not self._pauseWhilePlaying(): return False
+                    elif not movie: continue
+                    elif not xbmcvfs.exists(movie.get('file')):
+                        self.log('cleanMovies, movie file no longer exists: %s' % movie.get('file'))
+                        if pDialog: pDialog.update(percent, message="%s\nAbandoned: %s" % (message,movie.get('label','')))
+                        rm(movie.get('movieid'), movie.get('file'), "cleanMovies (Missing File)")
+                    else:
+                        if pDialog: pDialog.update(percent, message="Processing: %s" % movie.get('label', ''))
+                        if master_copy.get('movieid',-1) != movie.get('movieid'):
+                            if master_copy.get('file','-1') == movie.get('file','0'):
+                                self.log('cleanMovies, duplicate shadow entry detected: %s' % master_copy.get('file'))
+                                rm(movie.get('movieid'), movie.get('file'), "cleanMovies (Shadow copy)")
+                            else:
+                                self.log('cleanMovies, physical duplicate detected: %s' % movie.get('file'))
+                                rm(movie.get('movieid'), movie.get('file'), "cleanMovies (Physical Duplicate)")
+        finally:
+            if pDialog: pDialog.close()
         if feedback: self._cleanFeedback(attempts, removed)
         return True
        
@@ -1435,11 +1534,14 @@ class Service(object):
     def _unknownMedia(self, dirpath, known_tv, known_movies, depth):
         # walk up to depth levels below dirpath looking for media files the library lacks
         if depth <= 0: return False
+        skip_dirs = ('.actors', 'extrafanart', 'extrathumbs', 'extras', 'featurettes', 'trailers', 'sample', 'behind the scenes', 'deleted scenes')
         for e in (self.getDirectory(dirpath) or []):
             f = self._pathKey(e.get('file'))
+            lbl = (e.get('label') or '').lower()
             if e.get('filetype') == 'file':
-                if isVideoFile(f) and f not in known_tv and f not in known_movies: return True
-            elif (e.get('label') or '').lower() not in ('.actors', 'extrafanart', 'extrathumbs'):
+                if isVideoFile(f) and 'sample' not in lbl and f not in known_tv and f not in known_movies:
+                    return True
+            elif lbl not in skip_dirs:
                 if self._unknownMedia(e.get('file'), known_tv, known_movies, depth - 1):
                     return True
         return False
@@ -1523,16 +1625,23 @@ class Service(object):
                 elif not self._pauseWhilePlaying(): return False
                 if manual: pDialog.update(int((idx / len(tvshows)) * 100) if tvshows else 0, message='Cleaning TV shows...')
                 tv_ok = self.cleanTV(show.get('tvshowid'), False) and tv_ok  # False: runClean owns the dialog
+            remaining_movies = []
             for movie in movies:
                 if self.monitor.waitForAbort(0.05): return False
                 elif not self._pauseWhilePlaying(): return False
-                elif self._excluded(movie.get('label')): continue
+                elif self._excluded(movie.get('label')):
+                    remaining_movies.append(movie)
+                    continue
                 if movie.get('file') and not xbmcvfs.exists(movie.get('file')):
                     self.log('cleanMovies, movie file no longer exists: %s' % movie.get('file'))
-                    self._removeMovie(movie.get('movieid'), movie.get('file'), "cleanMovies (Missing File)")
+                    if not self._removeMovie(movie.get('movieid'), movie.get('file'), "cleanMovies (Missing File)"):
+                        remaining_movies.append(movie)
+                else:
+                    remaining_movies.append(movie)
             if manual: pDialog.update(message='Cleaning movies...')
-            for group in self._movieDuplicateGroups(movies):
-                if self.monitor.waitForAbort(0.01): return False
+            for group in self._movieDuplicateGroups(remaining_movies):
+                if self.monitor.waitForAbort(0.05): return False
+                elif not self._pauseWhilePlaying(): return False
                 movie_ok = self.cleanMovies(group, False) and movie_ok  # False: runClean owns the dialog
             result = tv_ok and movie_ok
             if result: notification(LANGUAGE(32024))
@@ -1575,7 +1684,7 @@ class Service(object):
     def markWatched(self, tvshowid, season, watched):
         try:
             eps = sendJSON({"method":"VideoLibrary.GetEpisodes",
-                            "params":{"tvshowid":tvshowid,"properties":["season","episode","playcount"]}}).get('result',{}).get('episodes', [])
+                            "params":{"tvshowid":tvshowid,"properties":["season","episode","playcount","file"]}}).get('result',{}).get('episodes', [])
             if season is not None: eps = [e for e in eps if e.get('season') == season]
             if not eps:
                 self.log('markWatched, no episodes for showid=%s season=%s' % (tvshowid, season))
@@ -1584,19 +1693,29 @@ class Service(object):
             pDialog = xbmcgui.DialogProgressBG()
             pDialog.create(ADDON_NAME, 'Marking watched...')
             updated = 0
+            sync_items = {}
             try:
                 for eidx, e in enumerate(eps):
-                    if self.monitor.waitForAbort(0.01): return False
+                    if self.monitor.waitForAbort(0.02): return False
+                    self._suppressWatchPush = time.time() + 5
                     pDialog.update(int((eidx / len(eps)) * 100))
                     params = {'episodeid': e.get('episodeid')}
                     if watched:
-                        params.update({'playcount': (e.get('playcount') or 0) + 1, 'lastplayed': now})
+                        new_pc = (e.get('playcount') or 0) + 1
+                        params.update({'playcount': new_pc, 'lastplayed': now})
+                        st = {'playcount': new_pc, 'lastplayed': now, 'resume': None}
                     else:
                         params.update({'playcount': 0, 'lastplayed': None, 'resume': None})
+                        st = {'playcount': 0, 'lastplayed': None, 'resume': None}
                     if sendJSON({"method":"VideoLibrary.SetEpisodeDetails","params":params}).get('result') == 'OK':
                         updated += 1
+                        if e.get('file'):
+                            sync_items[e['file']] = st
             finally:
+                self._suppressWatchPush = time.time() + 3
                 pDialog.close()
+            if sync_items and hasattr(self, 'sync'):
+                self.sync.queue_msg('WatchedUpdate', {'items': sync_items})
             notification(LANGUAGE(32069) % updated)
             return True
         except Exception as e:
@@ -1724,6 +1843,8 @@ class Service(object):
         folder = REAL_SETTINGS.getSetting('Backup_Folder')
         if not folder or not xbmcvfs.exists(folder):
             self.log('runBackup, invalid folder: %s' % folder, xbmc.LOGWARNING)
+            if manual:
+                notification('Backup folder is not configured or unreachable', icon=xbmcgui.NOTIFICATION_WARNING)
             return False
         pDialog = xbmcgui.DialogProgressBG()
         if manual: pDialog.create(ADDON_NAME, 'Exporting library backup...')
@@ -1887,8 +2008,7 @@ class Service(object):
         try:
             dry = REAL_SETTINGS.getSettingBool('Dry_Run_Enabled')
             self.log('runTexture, dry_run = %s' % dry)
-            stale = recache_missing(dry_run=dry, pause_cb=self._pauseWhilePlaying)
-            orphans = prune(dry_run=dry, pause_cb=self._pauseWhilePlaying)
+            stale, orphans = texture_maintenance(dry_run=dry, pause_cb=self._pauseWhilePlaying)
             self.log('runTexture, stale removed = %s, orphans removed = %s' % (stale, orphans))
             return True
         except Exception as e:
@@ -2004,9 +2124,10 @@ class Service(object):
             self.log('[DRY RUN] %s -> Skipping removal of Episode ID: %s (%s)' % (context, episode_id, file_path))
             return False
         self.log('%s -> Removing Database Entry for Episode ID: %s' % (context, episode_id))
-        if removeEpisode(episode_id) and REAL_SETTINGS.getSettingBool('Delete_Enabled'):
+        ok = removeEpisode(episode_id)
+        if ok and file_path and REAL_SETTINGS.getSettingBool('Delete_Enabled') and xbmcvfs.exists(file_path):
             xbmcvfs.delete(file_path)
-        return True
+        return ok
 
     def _removeMovie(self, movie_id, file_path, context=""):
         if not self._verifySource(file_path): return False
@@ -2014,9 +2135,10 @@ class Service(object):
             self.log('[DRY RUN] %s -> Skipping removal of Movie ID: %s (%s)' % (context, movie_id, file_path))
             return False
         self.log('%s -> Removing Database Entry for Movie ID: %s' % (context, movie_id))
-        if removeMovie(movie_id) and REAL_SETTINGS.getSettingBool('Delete_Enabled'):
+        ok = removeMovie(movie_id)
+        if ok and file_path and REAL_SETTINGS.getSettingBool('Delete_Enabled') and xbmcvfs.exists(file_path):
             xbmcvfs.delete(file_path)
-        return True
+        return ok
 
     def _cleanFeedback(self, attempts, removed):
         # context actions must always answer: what was found, what changed, or that nothing matched

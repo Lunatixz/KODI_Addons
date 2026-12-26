@@ -79,6 +79,10 @@ class PowerToysTests(unittest.TestCase):
         _STATE['rpc_handler'] = None
         self.svc = service.Service()
 
+    def tearDown(self):
+        self.svc.queue._wake.set()
+        self.svc.sync.stop()
+
     def test_refresh_deferral_and_cooldown(self):
         _STATE['conds']['Player.Playing'] = True
         self.svc.requestLocalRefresh()
@@ -190,6 +194,40 @@ class PowerToysTests(unittest.TestCase):
         urls = texture._libraryArtURLs()
         self.assertIn('smb://nas/season.jpg', urls)
         self.assertIn('smb://nas/ep.jpg', urls)
+        self.assertEqual(texture._unwrapImageURL('image://smb%3a%2f%2fnas%2fep.jpg/'), 'smb://nas/ep.jpg')
+
+    def test_remove_guards_and_outbox_ttl(self):
+        # _removeMovie / _removeEpisode return False when RPC fails
+        _STATE['rpc_handler'] = lambda s: json.dumps({'result': 'ERROR'})
+        self.assertFalse(self.svc._removeMovie(1, 'smb://nas/m.mkv', 'test'))
+        self.assertFalse(self.svc._removeEpisode(2, 'smb://nas/e.mkv', 'test'))
+
+        # Expired outbox entries are dropped by _sweep
+        self.svc.sync._entries = [{'id': 1, 'msg': 'ScanLibrary', 'payload': {'path': 'x'}, 'ts': 0, 'targets': {'p': {'ip': '1.2.3.4', 'port': 8080, 'fails': 0, 'next': 0, 'sent_ts': None, 'token': 't', 'delivered': False}}}]
+        self.svc.sync.save_outbox = lambda: None
+        self.svc.sync._sweep()
+        self.assertEqual(self.svc.sync._entries, [])
+
+    def test_scan_cooldown_and_chkupdate_backoff(self):
+        scans = []
+        _STATE['rpc_handler'] = lambda s: (scans.append(s), json.dumps({'result': 'OK'}))[1]
+        self.svc.scrapeDirectory('smb://nas/tv/ShowA/')
+        self.svc.scrapeDirectory('smb://nas/tv/ShowA/')  # blocked by 30min cooldown
+        self.assertEqual(len(scans), 1)
+        self.svc.scrapeDirectory('smb://nas/tv/ShowA/', force=True)
+        self.assertEqual(len(scans), 2)
+
+        # Failed scheduled run backs off 15min instead of retrying every 5s
+        with self.svc._chkUpdate(lambda: False, 1):
+            pass
+        self.assertGreater(self.svc._nextRun.get('<lambda>', 0), time.time() + 800)
+
+        # SystemExit inside _chkUpdate propagates cleanly without UnboundLocalError
+        def _raise_exit():
+            raise SystemExit(0)
+        with self.assertRaises(SystemExit):
+            with self.svc._chkUpdate(_raise_exit, 1):
+                pass
 
     def test_soc_helpers(self):
         _STATE['settings']['Enable_Debugging'] = True

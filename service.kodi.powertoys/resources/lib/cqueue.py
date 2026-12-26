@@ -18,7 +18,6 @@
 # -*- coding: utf-8 -*-
 import heapq
 import threading
-import time
 from globals import *
 
 class Task:
@@ -109,7 +108,7 @@ class CustomQueue:
                 notification('%s: %s failed: %s' % (ADDON_NAME, self.current_task, e), icon=xbmcgui.NOTIFICATION_ERROR)
             finally:
                 self.current_task = None
-            delay = 3.0 if task.func.__name__ in ('refreshTVshow', 'refreshMovie') else 1.0
+            delay = 3.0 if task.func.__name__ in ('refreshTVshow', 'refreshMovie', 'scrapeDirectory') else 1.0
             if self.monitor.waitForAbort(delay): break
 
     def snapshot(self):

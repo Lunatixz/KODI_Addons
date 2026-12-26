@@ -17,17 +17,15 @@
 # along with Kodi PowerToys.  If not, see <http://www.gnu.org/licenses/>.
 # -*- coding: utf-8 -*-
 import time, traceback, json, os, platform
-import datetime, heapq, random, sys
+import datetime, random, sys
 import urllib.request
 
 try:    from simplecache             import SimpleCache
 except: from simplecache.simplecache import SimpleCache #pycharm stub
 
-from typing      import Union
 from contextlib  import contextmanager
 from functools   import wraps
 from kodi_six    import xbmc, xbmcaddon, xbmcgui, xbmcvfs
-from threading   import Lock, Thread
 
 # Plugin Info
 ADDON_ID            = 'service.kodi.powertoys'
@@ -43,9 +41,10 @@ _DEBUG_ENABLED = REAL_SETTINGS.getSettingBool('Enable_Debugging')
 def refreshDebugSetting():
     global _DEBUG_ENABLED
     _DEBUG_ENABLED = REAL_SETTINGS.getSettingBool('Enable_Debugging')
+    _KODI_WEB_AUTH.clear()
 
 def log(msg, level=xbmc.LOGDEBUG):
-    if not _DEBUG_ENABLED and level != xbmc.LOGERROR: return
+    if not _DEBUG_ENABLED and level < xbmc.LOGWARNING: return
     if level == xbmc.LOGERROR: msg = '%s, %s'%(msg,traceback.format_exc())
     xbmc.log('%s-%s-%s'%(ADDON_ID,ADDON_VERSION,str(msg)),level)
     
@@ -81,7 +80,9 @@ def cacheit(expiration=datetime.timedelta(hours=1), checksum=ADDON_VERSION, json
             for k, v in list(kwargs.items()): cacheName += u".%s"%(v)
             results = method_class.cache.get(cacheName.lower(), checksum, json_data)
             if results: return results
-            return method_class.cache.set(cacheName.lower(), method(*args, **kwargs), checksum, expiration, json_data)
+            res = method(*args, **kwargs)
+            method_class.cache.set(cacheName.lower(), res, checksum, expiration, json_data)
+            return res
         return wrapper
     return internal
     
@@ -100,7 +101,8 @@ def getVideoExtensions():
     global _VIDEO_EXTS
     if _VIDEO_EXTS is None:
         raw = xbmc.getSupportedMedia('video') or ''
-        _VIDEO_EXTS = tuple(e.strip().lower() for e in raw.split('|') if e.strip().startswith('.'))
+        skip = {'.zip', '.rar', '.7z', '.tar', '.gz', '.m3u', '.m3u8', '.pls', '.wpl', '.xspf', '.url', '.cue'}
+        _VIDEO_EXTS = tuple(e.strip().lower() for e in raw.split('|') if e.strip().startswith('.') and e.strip().lower() not in skip)
     return _VIDEO_EXTS
 
 def isVideoFile(path):

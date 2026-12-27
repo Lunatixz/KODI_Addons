@@ -17,10 +17,22 @@
 # along with Kodi PowerToys.  If not, see <http://www.gnu.org/licenses/>.
 # -*- coding: utf-8 -*-
 from globals import *
-import base64, json, os, re, threading, urllib.error, urllib.request
+import base64, hmac, json, os, re, threading, urllib.error, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse
 
 WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web')
+MAX_EXEC_BODY = 262144
+MAX_EXEC_COMMANDS = 50
+MAX_EXEC_TARGETS = 50
+_METHOD_RE = re.compile(r'^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$')
+_CRED_RE = re.compile(r'(://[^/\s:@]+:)([^/\s@]+)(@)')
+_POWERTOYS_ACTIONS = {
+    'PowerToys.Wake': 'WakePeers',
+    'PowerToys.RunScraper': 'RunScraper',
+    'PowerToys.RunClean': 'RunClean',
+    'PowerToys.RunRefresh': 'RunRefresh',
+}
 
 _INTRO_CACHE = None   # full JSONRPC.Introspect, fetched once per process
 _EP_CACHE = {'ts': 0, 'items': None}   # all-episodes memo (episodeid-only methods)
@@ -108,6 +120,8 @@ def _first_ref(el):
     return None
 
 def _schema_for(method):
+    if method.startswith('PowerToys.'):
+        return {'method': method, 'description': 'Kodi PowerToys action', 'params': []}
     intro = _introspect()
     m = intro.get('methods', {}).get(method)
     if not m: return None
@@ -257,14 +271,27 @@ class PowerToysHandler(BaseHTTPRequestHandler):
         if not header.startswith('Basic '): return False
         try:
             expected = '%s:%s' % (REAL_SETTINGS.getSetting('WebServer_User'), REAL_SETTINGS.getSetting('WebServer_Pass'))
-            return base64.b64decode(header[6:]).decode('utf-8') == expected
+            provided = base64.b64decode(header[6:]).decode('utf-8')
+            return hmac.compare_digest(provided, expected)
         except Exception:
             return False
+
+    def _check_origin(self):
+        origin = self.headers.get('Origin')
+        if not origin: return True
+        host = (self.headers.get('Host') or '').lower()
+        return urlparse(origin).netloc.lower() == host
+
+    def _send_security_headers(self):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
 
     def _send_auth_challenge(self):
         self.send_response(401)
         self.send_header('WWW-Authenticate', 'Basic realm="Kodi PowerToys"')
         self.send_header('Content-Type', 'text/plain')
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(b'401 Unauthorized')
 
@@ -273,6 +300,7 @@ class PowerToysHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -281,6 +309,7 @@ class PowerToysHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -290,10 +319,12 @@ class PowerToysHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(body)
         except FileNotFoundError:
             self.send_response(404)
+            self._send_security_headers()
             self.end_headers()
 
     def _serve_index(self):
@@ -306,8 +337,8 @@ class PowerToysHandler(BaseHTTPRequestHandler):
         # quick reachability probe - zeroconf entries can outlive a dead box
         try:
             cmd = {"jsonrpc": "2.0", "method": "JSONRPC.Ping", "id": ADDON_ID}
-            resp = urllib.request.urlopen(authRequest('http://%s:%d/jsonrpc' % (ip, port), cmd), timeout=1.5)
-            return loadJSON(resp.read()).get('result') == 'pong'
+            with urllib.request.urlopen(authRequest('http://%s:%d/jsonrpc' % (ip, port), cmd), timeout=1.5) as resp:
+                return loadJSON(resp.read()).get('result') == 'pong'
         except Exception:
             return False
 
@@ -341,6 +372,12 @@ class PowerToysHandler(BaseHTTPRequestHandler):
                 woken = self.svc.sync.wake_peers() if (self.svc and getattr(self.svc, 'sync', None)) else 0
                 responses.append({'jsonrpc': '2.0', 'id': ADDON_ID, 'result': 'OK' if woken else 'No MACs configured'})
                 continue
+            if method in _POWERTOYS_ACTIONS:
+                cmd = {"jsonrpc": "2.0", "method": "JSONRPC.NotifyAll",
+                       "params": {"sender": ADDON_ID, "message": _POWERTOYS_ACTIONS[method], "data": {}},
+                       "id": ADDON_ID}
+                responses.append(loadJSON(xbmc.executeJSONRPC(dumpJSON(cmd))))
+                continue
             cmd = dict(cmd)
             cmd['jsonrpc'] = '2.0'
             cmd['id'] = ADDON_ID
@@ -351,16 +388,42 @@ class PowerToysHandler(BaseHTTPRequestHandler):
                 self.svc.sync.queue_msg('ScanLibrary', {'path': path})
         return responses
 
+    def _is_allowed_peer(self, ip, port):
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            return False
+        if not (1 <= port <= 65535):
+            return False
+        sync = getattr(self.svc, 'sync', None) if self.svc else None
+        if not sync:
+            return False
+        target = (str(ip), port)
+        with sync._lock:
+            for p in list(sync.peers.values()) + list(sync._known_peers.values()):
+                if (str(p.get('ip')), int(p.get('port', 0))) == target:
+                    return True
+        return False
+
     def _execute_remote(self, ip, port, commands):
+        if not self._is_allowed_peer(ip, port):
+            raise RuntimeError('target not in discovered or configured peers')
+        port = int(port)
         responses = []
         for cmd in commands:
-            cmd = dict(cmd)
-            cmd['jsonrpc'] = '2.0'
-            cmd['id'] = ADDON_ID
-            url = 'http://%s:%s/jsonrpc' % (ip, port)
+            method = cmd.get('method', '')
+            if method in _POWERTOYS_ACTIONS:
+                cmd = {"jsonrpc": "2.0", "method": "JSONRPC.NotifyAll",
+                       "params": {"sender": ADDON_ID, "message": _POWERTOYS_ACTIONS[method], "data": {}},
+                       "id": ADDON_ID}
+            else:
+                cmd = dict(cmd)
+                cmd['jsonrpc'] = '2.0'
+                cmd['id'] = ADDON_ID
+            url = 'http://%s:%d/jsonrpc' % (ip, port)
             try:
-                resp = urllib.request.urlopen(authRequest(url, cmd), timeout=10)
-                responses.append(loadJSON(resp.read()))
+                with urllib.request.urlopen(authRequest(url, cmd), timeout=10) as resp:
+                    responses.append(loadJSON(resp.read()))
             except Exception as e:
                 raise RuntimeError(_remote_error(e))
         return responses
@@ -454,7 +517,7 @@ class PowerToysHandler(BaseHTTPRequestHandler):
                       for e in sync._entries]
         schedules = {}
         for fn in ('runScraper', 'runRefresh', 'runBackup', 'runTexture', 'runMusic', 'runRamFree'):
-            ts = svc.cache.get(fn) or 0
+            ts = (svc._nextRun.get(fn) if hasattr(svc, '_nextRun') else 0) or svc.cache.get(fn) or 0
             schedules[fn] = time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'n/a'
         return {
             'enabled': REAL_SETTINGS.getSettingBool('Sync_Enabled'),
@@ -563,13 +626,18 @@ class PowerToysHandler(BaseHTTPRequestHandler):
                         f.seek(size - 2 * 1024 * 1024)
                     raw = f.read()
                 text = raw.decode('utf-8', 'replace')
-                nlines = int(params.get('lines', ['0'])[0] or 0)
+                text = _CRED_RE.sub(r'\1***\3', text)
+                try:
+                    nlines = max(0, min(10000, int(params.get('lines', ['0'])[0] or 0)))
+                except ValueError:
+                    nlines = 0
                 if nlines > 0:
                     text = '\n'.join(text.splitlines()[-nlines:])
                 body = text.encode('utf-8')
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/plain; charset=utf-8')
                 self.send_header('Content-Length', str(len(body)))
+                self._send_security_headers()
                 self.end_headers()
                 self.wfile.write(body)
             except FileNotFoundError:
@@ -586,6 +654,11 @@ class PowerToysHandler(BaseHTTPRequestHandler):
             commands = loadJSON(commands_raw)
             if not commands: return self._send_json({'error': 'invalid or missing commands parameter'}, 400)
             if isinstance(commands, dict): commands = [commands]
+            if not isinstance(commands, list) or len(commands) > MAX_EXEC_COMMANDS:
+                return self._send_json({'error': 'invalid commands list'}, 400)
+            for cmd in commands:
+                if not isinstance(cmd, dict) or not isinstance(cmd.get('method'), str) or not _METHOD_RE.match(cmd['method']):
+                    return self._send_json({'error': 'invalid JSON-RPC method'}, 400)
             encoded = self._encode_commands(commands)
             url = 'http://%s:%d/run/%s' % (self._local_ip(), self.server.server_address[1], encoded)
             return self._send_json({'url': url, 'encoded': encoded, 'commands': commands})
@@ -595,6 +668,7 @@ class PowerToysHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._check_auth(): return self._send_auth_challenge()
+        if not self._check_origin(): return self._send_json({'error': 'cross-origin request rejected'}, 403)
         path = self.path.split('?')[0]
 
         if path == '/wake':
@@ -604,13 +678,30 @@ class PowerToysHandler(BaseHTTPRequestHandler):
         if path == '/exec':
             try:
                 length = int(self.headers.get('Content-Length', 0))
+            except ValueError:
+                return self._send_json({'error': 'invalid Content-Length'}, 400)
+            if length <= 0:
+                return self._send_json({'error': 'empty request body'}, 400)
+            if length > MAX_EXEC_BODY:
+                return self._send_json({'error': 'request body too large'}, 413)
+            try:
                 body = json.loads(self.rfile.read(length))
             except Exception:
                 return self._send_json({'error': 'invalid JSON body'}, 400)
+            if not isinstance(body, dict):
+                return self._send_json({'error': 'JSON body must be an object'}, 400)
 
             commands = body.get('commands', [])
             targets = body.get('instances', ['local'])
-            if not commands: return self._send_json({'error': 'no commands provided'}, 400)
+            if not isinstance(commands, list) or not commands:
+                return self._send_json({'error': 'no commands provided'}, 400)
+            if not isinstance(targets, list) or not targets:
+                return self._send_json({'error': 'invalid instances list'}, 400)
+            if len(commands) > MAX_EXEC_COMMANDS or len(targets) > MAX_EXEC_TARGETS:
+                return self._send_json({'error': 'too many commands or targets'}, 400)
+            for cmd in commands:
+                if not isinstance(cmd, dict) or not isinstance(cmd.get('method'), str) or not _METHOD_RE.match(cmd['method']):
+                    return self._send_json({'error': 'invalid JSON-RPC method'}, 400)
 
             results = []
             for target in targets:

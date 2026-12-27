@@ -76,7 +76,10 @@ var METHODS=[
     {m:'Player.GetItem',label:'Get now playing info',params:{properties:['title','showtitle','season','episode']}}
   ]},
   {cat:'PowerToys',items:[
-    {m:'PowerToys.Wake',label:'Wake all configured devices (WOL)',params:{}}
+    {m:'PowerToys.Wake',label:'Wake all configured devices (WOL)',params:{}},
+    {m:'PowerToys.RunScraper',label:'Run library scraper',params:{}},
+    {m:'PowerToys.RunClean',label:'Run library cleaner',params:{}},
+    {m:'PowerToys.RunRefresh',label:'Run metadata refresh',params:{}}
   ]},
   {cat:'Application',items:[
     {m:'Application.SetVolume',label:'Set volume',params:{volume:50}},

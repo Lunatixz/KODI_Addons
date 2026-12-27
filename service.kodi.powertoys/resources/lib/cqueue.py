@@ -81,8 +81,17 @@ class CustomQueue:
             task = None
             with self.lock:
                 if self.heap:
-                    if self.heap[0].priority >= 2 and not self.service._chkIdle():
-                        task = None
+                    if self.heap[0].priority >= 2:
+                        try:
+                            ui_active = int(xbmc.getGlobalIdleTime() or '999') < 10
+                        except (TypeError, ValueError):
+                            ui_active = False
+                        if ui_active or not self.service._chkIdle():
+                            task = None
+                        else:
+                            task = heapq.heappop(self.heap)
+                            key = (task.func.__name__, repr(task.args))
+                            self.pending.discard(key)
                     else:
                         task = heapq.heappop(self.heap)
                         key = (task.func.__name__, repr(task.args))
@@ -108,7 +117,13 @@ class CustomQueue:
                 notification('%s: %s failed: %s' % (ADDON_NAME, self.current_task, e), icon=xbmcgui.NOTIFICATION_ERROR)
             finally:
                 self.current_task = None
-            delay = 3.0 if task.func.__name__ in ('refreshTVshow', 'refreshMovie', 'scrapeDirectory') else 1.0
+            tname = task.func.__name__
+            if tname == 'scrapeDirectory':
+                delay = 10.0
+            elif tname in ('refreshTVshow', 'refreshMovie'):
+                delay = 5.0
+            else:
+                delay = 1.0
             if self.monitor.waitForAbort(delay): break
 
     def snapshot(self):

@@ -828,14 +828,14 @@ Version 0.2.3
     </extension>
 </addon>
 
-<addon id="service.kodi.powertoys" version="1.4.5" name="Kodi PowerToys" provider-name="Lunatixz">
+<addon id="service.kodi.powertoys" version="1.4.6" name="Kodi PowerToys" provider-name="Lunatixz">
     <requires>
-        <import addon="xbmc.python" version="3.0.0"/>
+        <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.kodi-six" version="0.1.3.1"/>
         <import addon="script.module.simplecache" version="1.0.0"/>
     </requires>
-    <extension point="xbmc.service" library="resources/lib/service.py"/>
-    <extension point="xbmc.python.script" library="resources/lib/menu.py">
+    <extension point="xbmc.service" library="resources/lib/service_entry.py"/>
+    <extension point="xbmc.python.script" library="resources/lib/menu_entry.py">
         <provides>executable</provides>
     </extension>
     <!-- official kodi.context.item schema (Kodi 19+): args is an ATTRIBUTE inside a
@@ -892,7 +892,6 @@ Version 0.2.3
         <license>GPL-3.0-or-later</license>
         <platform>all</platform>
         <source>https://github.com/Lunatixz/Kodi_Addons/tree/master/service.kodi.powertoys</source>
-        <forum>https://forum.kodi.tv/showthread.php</forum>
         <assets>
             <icon>resources/images/icon.png</icon>
             <fanart>resources/images/fanart.jpg</fanart>
@@ -909,14 +908,16 @@ Sync: broadcasts library refresh to network peers (zeroconf discovery) with conf
 Maintenance: scan-error retry, offline-share alerts, context menu actions (clean show/movie, scan folder, health report).
 All destructive operations honor Dry Run, and file deletion is a separate opt-in.</description>
         <news>
+v1.4.6 (2026-12-27)
+- Security: peer allowlist against SSRF/credential leak in /exec and _confirm(), CSRF Origin guard on POSTs, timing-safe Basic Auth, /exec &amp; /api/v1/qr bounds, /log credential redaction, and security headers
+- Perf: anti-flooding scan pacing (10s scan spacing, 5s refresh spacing, UI-activity yielding, drip-fed max-5 batching, 1 scheduled job per cycle with 60s cooldown)
+- Fix: PowerToys.Wake schema &amp; remote execution, live _nextRun in /sync, Zeroconf init fallback, runClean None guards, xbmc.python 3.0.1, 512x512 icon
 v1.4.5 (2026-12-26)
-- Fix: initialized finished=False before try in _chkUpdate() to prevent UnboundLocalError on SystemExit during shutdown, and broke Service/Monitor/Player reference cycles in _start() teardown to avoid SWIG C++ object leaks
-- Fix: prevented VideoInfoScanner SMB scan loops — added 30min per-path scan cooldown (_recentScans), 15min backoff when scheduled tasks return False, 3s queue spacing for scrapeDirectory, delayed-OnScanStarted guard for _externalScan, and sample/extras exclusion in _unknownMedia()
-- Fix: unwrapped image://%20.../ texture URLs in texture.py and unified maintenance() to fetch Textures.GetTextures once without double-scanning stale rows
-- Fix: manual Programs menu actions now run even if scheduled toggles are off, _removeEpisode/_removeMovie return actual JSON-RPC success, runClean() avoids re-cleaning already-removed movies, and markWatched() batches WatchedUpdate sync to peers
-- Fix: dynamic webserver start/stop/port-reload on settings change (sync_server), SyncManager outbox failure/TTL caps, dynamic local IP refresh, and removed dead default.py / unused infotagger dependency
-- Fix: Container.Refresh no longer fires repeatedly and flashes the screen — fixed _pending peer lookup bug in SyncManager, deduplicated peer endpoints, added local instance ID + multi-NIC IP filtering, increased scan-quiet/broadcast debounce, and added a 30s cooldown + playback/screensaver/scan deferral for local Container.Refresh
-</news>
+- Fix: SystemExit UnboundLocalError &amp; SWIG ref-cycle teardown, VideoInfoScanner SMB scan loop cooldown/backoff, texture image:// URL unwrapping, manual menu actions, _removeEpisode/_removeMovie RPC return checks, and dynamic webserver reload
+- Fix: Container.Refresh cooldown &amp; peer dedup, shared MySQL peer sync with downstream forwarding, multipath:// expansion, Scraper_Interval_HOURS (default 1h), Sync_Manual_Peers, /sync web UI, and unittest suite
+v1.3.7 (2026-10-30)
+- Fix: context menu args schema, submenu layout, peer auth &amp; reachability pings, /now HDR page, and playback deferral
+        </news>
     </extension>
 </addon>
 

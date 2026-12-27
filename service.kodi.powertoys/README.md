@@ -2,13 +2,13 @@
 
 Automated library maintenance for Kodi: scraping, refresh, cleaning, texture cache, backup, music, network sync, QR-coded remote actions, and system upkeep.
 
-Documents **PowerToys v1.3.7**.
+Documents **PowerToys v1.4.6**.
 
 ## Features
 
 | Feature | Description |
 |---|---|
-| **Scraping** | Scheduled scans of TV/movie source folders for new content. Source paths are auto-detected from Kodi's configured video sources on first run (only fills empty settings; always editable) |
+| **Scraping** | Scheduled scans of TV/movie source folders (comma/pipe-separated and `multipath://`) for new content, including new episodes in existing shows and loose movie files. Quick scan interval defaults to 1 hour (`0` = use Days). Sources are auto-detected from Kodi's video sources on first run |
 | **Refresh** | Periodic metadata refresh. Art-only mode targets items missing poster/fanart; the QA option additionally flags blank plot/MPAA *within* art-only mode |
 | **Cleaning** | Removes missing files and duplicate entries (quality-weighted, IMDb-aware). Runs after scans or on schedule; exclude list protects chosen titles |
 | **Texture cache** | Prunes orphaned artwork rows from network-path textures and clears stale rows whose cached file is gone, so Kodi re-fetches artwork lazily on next view. Optional disk deletion of orphaned thumbnail files |
@@ -46,8 +46,8 @@ Enabled by **Sync with network peers**. Discovery uses Kodi's own `_xbmc-jsonrpc
 
 | Message | Trigger | Behavior |
 |---|---|---|
-| **UI refresh** | A scan batch finishes | `Container.Refresh` on all online peers **once per batch** — coalesced: the broadcast waits until scans go quiet (10s with no scan-finished events and nothing still queued) instead of flickering per directory scanned; ack + up to 3 retries (15s timeout) |
-| **Library scan** | A scan command is *received* (Programs menu, context menu, or QR `/exec` — not internal schedules) | Queued to **every known peer** with retry **until each confirms**; `path` propagates when the original command had one; each receiver **verifies the path against its own library first** (fresh items, new episodes, unknown movie files trigger a scan; already-caught-up paths ack without scanning — roots fall through to a plain scan); peers that went dark are retried when they reappear (backoff 15s→15min), entries survive restarts, FIFO cap 50 |
+| **UI refresh** | A scan batch finishes | `Container.Refresh` on all online peers **once per batch** — coalesced (15s quiet + 15s debounce, 30s receiver cooldown, deferred during playback/scanning/screensaver) |
+| **Library scan** | A scan command or external/scheduled scan runs | Queued to **every known peer** (including `Sync_Manual_Peers` for non-mDNS subnets) with downstream forwarding (loop-safe `origin_token`/`seen`), retry/backoff (10-failure &amp; 7-day TTL caps), and FIFO cap 250; receivers verify paths against fresh library state (skipping scan + refreshing UI on shared MySQL DBs) |
 | **Watched state** | Playback ends, or manual mark-watched (context/skin) | `playcount`/`lastplayed`/`resume` pushed keyed by **file path** (DB IDs differ per instance); batched into one pending entry; newest `lastplayed` wins (skips only when the local timestamp is strictly newer); a 2s local suppression window prevents push-back loops |
 | **Wake-on-LAN** | First failed push (debounced 60s), `POST /wake`, or QR `PowerToys.Wake` | Magic packets for every MAC in the Wake-on-LAN setting |
 
@@ -80,7 +80,8 @@ A built-in web page for stacking JSON-RPC commands into QR codes.
 
 ### Example use cases
 
-- Trigger a library scan on every box after adding content to a shared NAS
+- The built-in web server enforces a peer allowlist on `/exec` and `_confirm()` (SSRF/credential-leak protection), CSRF `Origin` checks on POSTs, timing-safe Basic Auth, `/exec` and `/api/v1/qr` payload bounds, credential redaction in `/log`, and security headers (`nosniff`, `DENY`, `no-referrer`).
+- Supported `PowerToys.*` QR actions: `PowerToys.Wake`, `PowerToys.RunScraper`, `PowerToys.RunClean`, and `PowerToys.RunRefresh`.
 - Wake the whole fleet (`PowerToys.Wake`), then send the scan
 - Play a specific file on a specific box (`Player.Open`)
 - Set volume, take a screenshot, switch profiles, simulate remote input
@@ -156,6 +157,9 @@ The library health report as an HTML page (phone-friendly).
 ### `GET /now`
 Now Playing page (phone-friendly, auto-refreshes every 5s): current title/file, video codec/resolution/aspect, audio codec/channels, screen resolution, and a progress bar with paused state. Shows HDR from Kodi's info labels **plus filename hints** (`DV`, `HDR10+`, `HDR10`, `HLG`) — release names carry formats Kodi 21 misreports, and a disagreement is flagged as "Kodi reports: …". Idle state shows "Nothing playing".
 
+### `GET /sync` & `GET /api/v1/sync`
+HTML status page (auto-refreshes every 10s) and JSON API showing local instance info, discovered + manual peers, pending outbox entries, and next scheduled runs.
+
 ---
 
 ## Programs Menu
@@ -174,7 +178,7 @@ Addons → Kodi PowerToys (Programs). Nine actions:
 | Free RAM now | Python garbage collection + platform memory trim + own-cache drop |
 | Library health report | Always works |
 
-Items whose feature toggle is off are silently skipped by the service. Long actions started from this menu show a busy/progress indicator while they run; scheduled and background automation runs stay silent.
+All nine Programs menu actions run on demand regardless of scheduled toggles. Long actions started from this menu show a busy/progress indicator while they run; scheduled and background automation runs stay silent and pace gently (max 5 queued items per cycle, 1 scheduled job per cycle with 60s cooldown, 10s scan spacing, 5s refresh spacing, UI-activity yielding).
 
 ---
 
@@ -249,7 +253,7 @@ Reports objects collected and free-memory before/after. Scope is honest: this fr
 ## Settings Overview
 
 ### Scraping
-Enable, TV/Movie source paths (auto-detected from video sources when empty), interval in days, progress dialog toggle.
+Enable, TV/Movie source paths (comma/pipe-separated and `multipath://`; auto-detected from video sources when empty), quick scan interval in hours (default `1`; `0` = use Days), interval in days, progress dialog toggle.
 
 ### Refresh
 Enable + interval. **Only refresh items missing artwork** restricts to items lacking poster/fanart; **blank plot/MPAA QA** is a sub-option that only applies inside art-only mode. Include Episodes in TV Refresh (default on), Ignore local NFO files when refreshing (default off), Clean during refresh (queues cleans per item *while* refreshing — distinct from "Clean Library after Scan").
@@ -267,7 +271,7 @@ Enable + interval (days), clean music library after scan.
 Enable, folder, interval, **Old backups to keep** (0 = unlimited). Each run exports into `powertoys-YYYYMMDD-HHMM/` inside the backup folder; only those subfolders are ever pruned, never your own files, only after a successful export, never when Dry Run is on.
 
 ### Sync
-Enable peer sync, Wake-on-LAN MAC addresses (comma-separated).
+Enable peer sync, Wake-on-LAN MAC addresses (comma-separated), manual peer addresses (`ip:port`, comma-separated, for non-mDNS subnets).
 
 ### QR
 Enable, port (9095), optional HTTP Basic Auth credentials.

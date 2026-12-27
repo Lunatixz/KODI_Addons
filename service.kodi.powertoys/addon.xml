@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="service.kodi.powertoys" version="1.4.5" name="Kodi PowerToys" provider-name="Lunatixz">
+<addon id="service.kodi.powertoys" version="1.4.6" name="Kodi PowerToys" provider-name="Lunatixz">
     <requires>
-        <import addon="xbmc.python" version="3.0.0"/>
+        <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.kodi-six" version="0.1.3.1"/>
         <import addon="script.module.simplecache" version="1.0.0"/>
     </requires>
-    <extension point="xbmc.service" library="resources/lib/service.py"/>
-    <extension point="xbmc.python.script" library="resources/lib/menu.py">
+    <extension point="xbmc.service" library="resources/lib/service_entry.py"/>
+    <extension point="xbmc.python.script" library="resources/lib/menu_entry.py">
         <provides>executable</provides>
     </extension>
     <!-- official kodi.context.item schema (Kodi 19+): args is an ATTRIBUTE inside a
@@ -63,7 +63,6 @@
         <license>GPL-3.0-or-later</license>
         <platform>all</platform>
         <source>https://github.com/Lunatixz/Kodi_Addons/tree/master/service.kodi.powertoys</source>
-        <forum>https://forum.kodi.tv/showthread.php</forum>
         <assets>
             <icon>resources/images/icon.png</icon>
             <fanart>resources/images/fanart.jpg</fanart>
@@ -80,95 +79,15 @@ Sync: broadcasts library refresh to network peers (zeroconf discovery) with conf
 Maintenance: scan-error retry, offline-share alerts, context menu actions (clean show/movie, scan folder, health report).
 All destructive operations honor Dry Run, and file deletion is a separate opt-in.</description>
         <news>
+v1.4.6 (2026-12-27)
+- Security: peer allowlist against SSRF/credential leak in /exec and _confirm(), CSRF Origin guard on POSTs, timing-safe Basic Auth, /exec &amp; /api/v1/qr bounds, /log credential redaction, and security headers
+- Perf: anti-flooding scan pacing (10s scan spacing, 5s refresh spacing, UI-activity yielding, drip-fed max-5 batching, 1 scheduled job per cycle with 60s cooldown)
+- Fix: PowerToys.Wake schema &amp; remote execution, live _nextRun in /sync, Zeroconf init fallback, runClean None guards, xbmc.python 3.0.1, 512x512 icon
 v1.4.5 (2026-12-26)
-- Fix: initialized finished=False before try in _chkUpdate() to prevent UnboundLocalError on SystemExit during shutdown, and broke Service/Monitor/Player reference cycles in _start() teardown to avoid SWIG C++ object leaks
-- Fix: prevented VideoInfoScanner SMB scan loops — added 30min per-path scan cooldown (_recentScans), 15min backoff when scheduled tasks return False, 3s queue spacing for scrapeDirectory, delayed-OnScanStarted guard for _externalScan, and sample/extras exclusion in _unknownMedia()
-- Fix: unwrapped image://%20.../ texture URLs in texture.py and unified maintenance() to fetch Textures.GetTextures once without double-scanning stale rows
-- Fix: manual Programs menu actions now run even if scheduled toggles are off, _removeEpisode/_removeMovie return actual JSON-RPC success, runClean() avoids re-cleaning already-removed movies, and markWatched() batches WatchedUpdate sync to peers
-- Fix: dynamic webserver start/stop/port-reload on settings change (sync_server), SyncManager outbox failure/TTL caps, dynamic local IP refresh, and removed dead default.py / unused infotagger dependency
-- Fix: Container.Refresh no longer fires repeatedly and flashes the screen — fixed _pending peer lookup bug in SyncManager, deduplicated peer endpoints, added local instance ID + multi-NIC IP filtering, increased scan-quiet/broadcast debounce, and added a 30s cooldown + playback/screensaver/scan deferral for local Container.Refresh
-- Fix: peer sync now propagates newly discovered content from scheduled/share-recovery scans to all PowerToys instances without duplicates, checks fresh library state (non-cached), and refreshes UI on shared MySQL peers when the item is already in the shared DB
-- Fix: TV scan/refresh no longer queues non-directory files, helper folders, virtual Kodi paths (sources://, videodb://, etc.), or unnormalized/invalid IDs that could cause Kodi to scan a source/file path and attach a TV show thumbnail to a UI ListItem source path
-- Fix: removed Service.__del__ teardown ImportError, added try/finally pDialog cleanup on abort in cleanTV/cleanMovies, eased remaining 10ms loops, shortened @cacheit library TTL to 5min, collected all matching TV/movie sources in _detectSources(), kept warnings/errors visible in kodi.log, excluded non-video archives/playlists in getVideoExtensions(), and synced webserver version string
-- Fix: added Scraper_Interval_HOURS (default 1h) so new media is picked up promptly, multipath:// source expansion, deeper nested folder scanning (TV depth 3 / Movies depth 2), non-short-circuiting multi-source scans, SyncManager auto-start on settings change, port-aware self-skip, and raised sync outbox cap to 250
-- Add: multi-source TV/Movie path support (comma or pipe-separated), manual peer addresses (Sync_Manual_Peers) for non-mDNS subnets, episode/season artwork protection in texture pruning, /sync &amp; /api/v1/sync web status endpoints, and automated unittest suite
-- Fix: folder scraping now detects new episodes/seasons inside existing TV show folders, handles loose movie files by scanning their parent directory (instead of passing a file path to VideoLibrary.Scan), filters video files via xbmc.getSupportedMedia('video'), and uses fresh library queries
-- Fix: external JSON-RPC / Kodi UI library scans and updates now propagate downstream to all PowerToys peers (with origin/seen deduplication to prevent loops)
-- Fix: runClean() now respects Clean_Exclude for single-movie missing-file checks
-- Perf: SoC UI &amp; playback optimizations — cached debug setting and _verifySource() share checks, gated background queue tasks on _chkIdle(), slowed idle queue/sweeper/playing polling, eased tight 10ms loops, yielded flash I/O in texture maintenance, and fixed unbounded recursion in Player.getPlayerItem()
-- Perf: eliminated playback slowdowns — unified _isPlaying() gate (respects Run_Playing live and Player.Playing), skipped share polling and RAM trimming during playback, added playback pause checks to texture maintenance, scraper, cleaner, and music clean, cached schedule timestamps and web port in memory instead of polling SQLite/JSON-RPC every 5s, and eased refresh task pacing
+- Fix: SystemExit UnboundLocalError &amp; SWIG ref-cycle teardown, VideoInfoScanner SMB scan loop cooldown/backoff, texture image:// URL unwrapping, manual menu actions, _removeEpisode/_removeMovie RPC return checks, and dynamic webserver reload
+- Fix: Container.Refresh cooldown &amp; peer dedup, shared MySQL peer sync with downstream forwarding, multipath:// expansion, Scraper_Interval_HOURS (default 1h), Sync_Manual_Peers, /sync web UI, and unittest suite
 v1.3.7 (2026-10-30)
-- Fix: context menu items use Kodi's official args attribute inside a menu block - the legacy child &lt;args&gt; element is ignored by the parser (argv arrived empty), so context actions never fired
-- Change: all PowerToys context actions now sit behind a single "PowerToys" submenu instead of cluttering the top-level context menu (item labels no longer need the PowerToys prefix)
-- Change: context actions log every dispatch to kodi.log and surface unreadable-item, queue-blocked-behind-a-scan, and task-crash errors as visible notifications; a wedged library scan can no longer stall queued work forever
-- Change: settings pass - single-word category tabs, sentence-case labels, fixed the delete-files toggle wording (it gates all media file deletions, not just duplicates)
-- Fix: removing a show no longer reports success when the show entry stayed behind - the RemoveTVShow outcome is logged and an explicit toast explains a partial/failed drop; context prompts show a busy dialog while details are gathered (slow shares)
-- Change: removal actions toast a reminder when Allow Delete is off - entries left the library but files stay on disk, so a later scan can re-add them
-- Add: /now Now Playing page (streams, progress, HDR with filename-hint fallback for formats Kodi 21 misreports); instances list pings peers and greys out unreachable ones
-- Change: remote exec and sync pushes authenticate with this Kodi's webserver credentials and report auth-failure/unreachable/timeout distinctly; QR builder rejects method names that are not Namespace.Method
-- Change: peer scan pushes verify the path against the receiver's library first - only missing items trigger a scan, already-caught-up paths skip it (roots scan plain)
-- Fix: Container.Refresh now only runs when another instance sent it - after this instance's own scan the local view updates itself (self-echoed refreshes are skipped and still acked)
-- Fix: scheduled scraper and refresh runs now defer while media is playing, like every other scheduled task (Run while Playing off = nothing heavy runs during playback)
-v1.3.4 (2026-10-26)
-- Add: peer scan push and watched/resume sync across networked instances (offline peers picked up on wake)
-- Add: Wake-on-LAN (auto on failed push, /wake endpoint, QR command)
-- Add: context items - delete season, remove movie/episode/show, batch mark watched (always confirmed, Dry Run/Delete gated)
-- Add: music scheduling, share recovery auto-rescan, backup rotation, system cache cleanup, Free RAM tool
-- Add: web log viewer (/log) and HTML health report (/report)
-- Add: QR builder params are schema-driven (ID/enum dropdowns via introspect, live from Kodi, curated sort/media/action fallbacks); Share button on Android; new /api/v1/schema and /api/v1/options
-- Fix: QR codes were malformed - encoder replaced with qrcodejs
-- Fix: result notifications never displayed - feedback, counts, and dry-run notices now appear
-- Fix: "Clean this movie" could not queue (queue dedupe TypeError)
-- Fix: UI refresh fired per directory scan - now one coalesced refresh per scan batch
-- Fix: health report could show day-old counts and raw id tuples
-- Fix: strings.po #32055 typo
-- Change: prompts fire immediately on click and queue at high priority; menu runs show busy dialogs, background runs stay silent
-- Change: QR default port 9095, now editable at Standard settings level (update the port once if you saved settings before)
-- Change: settings tab order cleaned up, labels rewritten, dead code removed
-- Change: shutdown hardened (threaded web server, guarded teardown)
-- Change: README rewritten with a Quick Start
-v1.2.0 (2026-10-26)
-- Add: QR Action Server — built-in web page to stack JSON-RPC commands, generate a QR code, and execute on any discovered Kodi instance from your phone
-- Add: REST API for external QR generation (/api/v1/qr) and instance discovery (/api/v1/instances)
-- Add: optional HTTP Basic Auth for the QR server
-- Fix: network peer discovery now works (getServiceInfo call was using wrong casing, so peers were never found)
-- Fix: sync acknowledgement now uses the actual webserver port instead of hardcoded 8080
-v1.1.19 (2026-10-16)
-- Change: when "Run while Playing" is off, scheduled backup/texture maintenance and queued clean/refresh calls are held and resume automatically once playback stops (instead of aborting mid-task)
-v1.1.18 (2026-10-14)
-- Add: TV/Movie source paths auto-detected from Kodi's configured video sources on startup (only fills empty settings, can still be changed manually)
-v1.1.17 (2026-10-14)
-- Add: appears in Programs add-ons with a menu to run scraper, refresh, clean, texture maintenance, backup, or health report on demand
-v1.1.16 (2026-10-14)
-- Add: texture cache maintenance (prune orphaned artwork, re-cache missing, cache stats) via Textures JSON-RPC API
-- Add: optional deletion of orphaned thumbnail files from disk (requires Dry Run off)
-- Add: refresh items with blank plot/MPAA rating (QA check)
-- Change: duplicate movie detection now matches by IMDb number when available
-- Change: settings UI converted to new Kodi settings format with categorized sections
-v1.1.15 (2026-08-19)
-- Add: artwork-only refresh (only refresh items missing poster/fanart)
-- Add: automatic scraper retry after a scan error
-- Add: exclude list to skip specific titles during cleaning
-- Add: scheduled library backup/export
-- Add: alert when a configured network share is offline
-- Add: context menu actions (clean show/movie, scan folder, health report)
-v1.1.14 (2026-08-19)
-- Fix: movie physical duplicates with different file paths now removed (only identical paths were caught before)
-- Fix: TV duplicates no longer skipped when labels differ (only same-label duplicates were compared)
-v1.1.13 (2026-08-19)
-- Add: peer refresh confirmations with automatic retry for offline devices
-v1.1.12 (2026-08-19)
-- Perf: reduced CPU and RAM usage on low-power devices (no in-memory cache, slower poll intervals, async peer broadcast)
-v1.1.11 (2026-08-19)
-- Fix: peer refresh now uses JSONRPC.NotifyAll so peers actually receive and execute Container.Refresh
-v1.1.10 (2026-08-14)
-- Fix: network sync now browses the correct service type, so peers are actually discovered
-v1.1.9 (2026-08-01)
-- Add: Sync Library Refresh to Network Peers via zeroconf discovery
-- Fix: movie duplicate detection incorrectly grouped same-year movies (missing label property)
-- Fix: unique movies with missing files now removed during clean; duplicates matched by exact file path
-- Fix: queued tasks persist across Kodi restarts; idle-gate inversion fixed
-- Fix: settings labels, typos, and addon descriptions
+- Fix: context menu args schema, submenu layout, peer auth &amp; reachability pings, /now HDR page, and playback deferral
         </news>
     </extension>
 </addon>

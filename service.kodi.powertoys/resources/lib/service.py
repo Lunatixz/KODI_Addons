@@ -21,7 +21,7 @@ from cqueue  import CustomQueue
 from zeroconf import Zeroconf, ServiceBrowser
 from texture import prune, recache_missing, maintenance as texture_maintenance, cache_stats, format_size
 from webserver import start_server as startWebServer, stop_server as stopWebServer, sync_server as syncWebServer
-import socket, urllib.request, threading, gc, ctypes
+import socket, urllib.request, threading, gc, ctypes, ipaddress
 
 class Player(xbmc.Player):
     def __init__(self, monitor=None):
@@ -397,14 +397,22 @@ class Monitor(xbmc.Monitor):
             payload = json.loads(data) if isinstance(data, str) else (data or {})
             cb_ip, cb_port, token = payload.get('ip'), payload.get('port'), payload.get('token')
             if not (cb_ip and token) or cb_ip == '127.0.0.1': return
+            port = int(cb_port or 8080)
+            if not (1 <= port <= 65535):
+                self.log('Rejected %s confirm with invalid port: %s' % (message, cb_port), xbmc.LOGWARNING)
+                return
+            sync = getattr(self.service, 'sync', None)
+            if not sync or not sync.is_known_peer_ip(cb_ip):
+                self.log('Rejected %s confirm to untrusted IP: %s' % (message, cb_ip), xbmc.LOGWARNING)
+                return
             confirm = {"jsonrpc":"2.0","method":"JSONRPC.NotifyAll",
                        "params":{"sender":ADDON_ID,"message":message,"data":{"token":token}},
                        "id":"kodi.powertoys.sync"}
-            url = 'http://%s:%d/jsonrpc' % (cb_ip, cb_port or 8080)
+            url = 'http://%s:%d/jsonrpc' % (cb_ip, port)
             req = authRequest(url, confirm)
             with urllib.request.urlopen(req, timeout=5) as resp:
                 resp.read()
-            self.log('Confirmed (%s) to %s:%s' % (message, cb_ip, cb_port))
+            self.log('Confirmed (%s) to %s:%s' % (message, cb_ip, port))
         except Exception as e:
             self.log('Failed to confirm %s: %s' % (message, e), xbmc.LOGWARNING)
 
@@ -448,8 +456,13 @@ class SyncManager:
         self.log('Starting')
         self._load_outbox()
         self.load_manual_peers()
-        self.zeroconf = Zeroconf()
-        self.browser = ServiceBrowser(self.zeroconf, self.SERVICE_TYPE, self)
+        try:
+            self.zeroconf = Zeroconf()
+            self.browser = ServiceBrowser(self.zeroconf, self.SERVICE_TYPE, self)
+        except Exception as e:
+            self.log('Zeroconf init failed: %s' % e, xbmc.LOGWARNING)
+            self.zeroconf = None
+            self.browser = None
         self._sweeper_stop.clear()
         threading.Thread(target=self._sweep_loop, name='%s.sweeper' % ADDON_ID, daemon=True).start()
 
@@ -539,6 +552,18 @@ class SyncManager:
         except Exception:
             pass
         return ips
+
+    def is_known_peer_ip(self, ip):
+        try:
+            addr = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return False
+        if addr.version != 4 or addr.is_loopback or addr.is_unspecified or addr.is_multicast:
+            return False
+        with self._lock:
+            if any(str(p.get('ip')) == str(ip) for p in list(self.peers.values()) + list(self._known_peers.values())):
+                return True
+        return addr.is_private
 
     def refresh_network(self, force=False):
         now = time.time()
@@ -896,6 +921,7 @@ class Service(object):
         self._scanPaths = set()
         self._recentScans = {}       # pathKey -> ts cooldown to prevent scan loops
         self._lastScanFinish = 0
+        self._lastScheduledJob = 0
 
     def log(self, msg, level=xbmc.LOGDEBUG):
         log('%s: %s'%(self.__class__.__name__,msg),level)
@@ -1058,6 +1084,17 @@ class Service(object):
         self.log('_pauseWhilePlaying, playback stopped - resuming...')
         return True
 
+    def _yieldForUI(self, manual=False):
+        if manual:
+            return not self.monitor.abortRequested()
+        if not self._pauseWhilePlaying():
+            return False
+        try:
+            idle = int(xbmc.getGlobalIdleTime() or '999')
+        except (TypeError, ValueError):
+            idle = 999
+        return not self.monitor.waitForAbort(2.0 if idle < 10 else 0.05)
+
     def _recordScanUpdate(self, data):
         try:
             payload = json.loads(data) if isinstance(data, str) else (data or {})
@@ -1115,38 +1152,57 @@ class Service(object):
             return
         if not self._chkIdle():
             return
+        BATCH_LIMIT = 5
+        queued = len(self.queue.snapshot())
+        if queued >= BATCH_LIMIT:
+            return
+        budget = BATCH_LIMIT - queued
         if self._tasks.get('scrapeDirectory'):
-            while self._tasks.get('scrapeDirectory'):
+            while self._tasks.get('scrapeDirectory') and budget > 0:
                 self._que(self.scrapeDirectory, 2, self._tasks.get('scrapeDirectory').pop())
+                budget -= 1
         elif self._tasks.get('cleanTV'):
-            while self._tasks.get('cleanTV'):
+            while self._tasks.get('cleanTV') and budget > 0:
                 self._que(self.cleanTV, 3, self._tasks.get('cleanTV').pop())
+                budget -= 1
         elif self._tasks.get('cleanMovies'):
-            while self._tasks.get('cleanMovies'):
+            while self._tasks.get('cleanMovies') and budget > 0:
                 self._que(self.cleanMovies, 3, self._tasks.get('cleanMovies').pop(0))
+                budget -= 1
         elif self._tasks.get('refreshTVshow'):
-            while self._tasks.get('refreshTVshow'):
+            while self._tasks.get('refreshTVshow') and budget > 0:
                 self._que(self.refreshTVshow, 4, *self._tasks.get('refreshTVshow').pop())
+                budget -= 1
         elif self._tasks.get('refreshMovie'):
-            while self._tasks.get('refreshMovie'):
+            while self._tasks.get('refreshMovie') and budget > 0:
                 self._que(self.refreshMovie, 4, *self._tasks.get('refreshMovie').pop())
-        elif not self.isRunning:
+                budget -= 1
+        elif not self.isRunning and (time.time() - self._lastScheduledJob) >= 60:
             self.isRunning = True
             try:
-                if REAL_SETTINGS.getSettingBool('Scraper_Enabled') and not self._isPlaying():
-                    hrs = REAL_SETTINGS.getSettingInt('Scraper_Interval_HOURS')
-                    scraper_days = (hrs / 24.0) if hrs > 0 else REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')
-                    with self._chkUpdate(self.runScraper, scraper_days): pass
-                if REAL_SETTINGS.getSettingBool('Refresh_Enabled') and not self._isPlaying():
-                    with self._chkUpdate(self.runRefresh,REAL_SETTINGS.getSettingInt('Refresh_Interval_DAYS')): pass
-                if not self._isPlaying() and REAL_SETTINGS.getSettingBool('Backup_Enabled'):
-                    with self._chkUpdate(self.runBackup,REAL_SETTINGS.getSettingInt('Backup_Interval_DAYS')): pass
-                if not self._isPlaying() and REAL_SETTINGS.getSettingBool('Texture_Enabled'):
-                    with self._chkUpdate(self.runTexture,REAL_SETTINGS.getSettingInt('Texture_Interval_DAYS')): pass
-                if not self._isPlaying() and REAL_SETTINGS.getSettingBool('Music_Enabled'):
-                    with self._chkUpdate(self.runMusic,REAL_SETTINGS.getSettingInt('Music_Interval_DAYS')): pass
-                if not self._isPlaying() and REAL_SETTINGS.getSettingBool('FreeRam_Enabled'):
-                    with self._chkUpdate(self.runRamFree, REAL_SETTINGS.getSettingInt('FreeRam_Interval_HOURS') / 24.0): pass
+                hrs = REAL_SETTINGS.getSettingInt('Scraper_Interval_HOURS')
+                scraper_days = (hrs / 24.0) if hrs > 0 else REAL_SETTINGS.getSettingInt('Scraper_Interval_DAYS')
+                jobs = (
+                    ('Scraper_Enabled', self.runScraper, scraper_days),
+                    ('Refresh_Enabled', self.runRefresh, REAL_SETTINGS.getSettingInt('Refresh_Interval_DAYS')),
+                    ('Backup_Enabled', self.runBackup, REAL_SETTINGS.getSettingInt('Backup_Interval_DAYS')),
+                    ('Texture_Enabled', self.runTexture, REAL_SETTINGS.getSettingInt('Texture_Interval_DAYS')),
+                    ('Music_Enabled', self.runMusic, REAL_SETTINGS.getSettingInt('Music_Interval_DAYS')),
+                    ('FreeRam_Enabled', self.runRamFree, REAL_SETTINGS.getSettingInt('FreeRam_Interval_HOURS') / 24.0),
+                )
+                epoch = int(time.time())
+                for setting, func, days in jobs:
+                    if self._isPlaying():
+                        break
+                    if not REAL_SETTINGS.getSettingBool(setting):
+                        continue
+                    fname = func.__name__
+                    if fname not in self._nextRun:
+                        self._nextRun[fname] = (self.cache.get(fname) or 0)
+                    if epoch >= self._nextRun[fname]:
+                        with self._chkUpdate(func, days): pass
+                        self._lastScheduledJob = time.time()
+                        break  # one scheduled job per cycle so catch-up never floods Kodi
             finally:
                 self.isRunning = False
    
@@ -1168,6 +1224,9 @@ class Service(object):
     def scrapeDirectory(self, path, show_dialog=None, from_peer=False, force=False):
         if not path or path.lower().startswith(('sources://', 'videodb://', 'library://', 'plugin://', 'addons://', 'special://')):
             self.log('scrapeDirectory, skipping virtual/invalid path [%s]' % (path), xbmc.LOGWARNING)
+            return
+        if not force and self._isPlaying():
+            self.log('scrapeDirectory, skipping while playing [%s]' % path)
             return
         pkey = self._pathKey(path)
         now = time.time()
@@ -1229,9 +1288,9 @@ class Service(object):
             shows  = getTVshows() or []
             movies = getMovies()  or []
             if manual: pDialog.update(message='Scanning TV sources...')
-            tv_res = [self.scrapeTV(p, shows) for p in tv_paths]
+            tv_res = [self.scrapeTV(p, shows, manual=manual) for p in tv_paths]
             if manual: pDialog.update(message='Scanning movie sources...')
-            mv_res = [self.scrapeMovies(p, movies) for p in mv_paths]
+            mv_res = [self.scrapeMovies(p, movies, manual=manual) for p in mv_paths]
             tv = all(tv_res) if tv_res else False
             mv = all(mv_res) if mv_res else False
             result = (tv or not tv_paths) and (mv or not mv_paths) and bool(tv_paths or mv_paths)
@@ -1244,7 +1303,7 @@ class Service(object):
         finally:
             if manual: pDialog.close()
 
-    def scrapeTV(self, path, shows=[], includeEpisodes=None):
+    def scrapeTV(self, path, shows=[], includeEpisodes=None, manual=False):
         if not path or not xbmcvfs.exists(path):
             self.log('scrapeTV, path not accessible: %s' % path, xbmc.LOGWARNING)
             return False
@@ -1255,8 +1314,7 @@ class Service(object):
             items = {self._pathKey(show['file']): show for show in shows if show.get('file')}
             random.shuffle(files)
             for file in files:
-                if   self.monitor.abortRequested(): return False  # not bare return - runScraper does tv & movies
-                elif not self._pauseWhilePlaying(): return False
+                if not self._yieldForUI(manual): return False  # not bare return - runScraper does tv & movies
                 elif file.get('filetype') != 'directory': continue
                 elif (file.get('label') or '').lower() in ('.actors', 'extrafanart', 'extrathumbs'): continue
                 fpath = file.get('file')
@@ -1272,7 +1330,7 @@ class Service(object):
                         self._tasks.setdefault('scrapeDirectory',set()).add(fpath)
         return True
         
-    def scrapeMovies(self, path, movies=[]):
+    def scrapeMovies(self, path, movies=[], manual=False):
         if not path or not xbmcvfs.exists(path):
             self.log('scrapeMovies, path not accessible: %s' % path, xbmc.LOGWARNING)
             return False
@@ -1284,8 +1342,7 @@ class Service(object):
             random.shuffle(files)
             root_queued = False
             for file in files:
-                if   self.monitor.abortRequested(): return False
-                elif not self._pauseWhilePlaying(): return False
+                if not self._yieldForUI(manual): return False
                 fpath = file.get('file')
                 if not fpath: continue
                 if file.get('filetype') == 'directory':
@@ -1616,8 +1673,8 @@ class Service(object):
         if manual: pDialog.create(ADDON_NAME, 'Cleaning library...')
         try:
             self._alertOfflineShares()
-            tvshows  = self.getTVshows()
-            movies   = self.getMovies()
+            tvshows  = self.getTVshows() or []
+            movies   = self.getMovies() or []
             tv_ok    = True
             movie_ok = True
             for idx, show in enumerate(tvshows):

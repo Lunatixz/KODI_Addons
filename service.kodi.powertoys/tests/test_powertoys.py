@@ -240,6 +240,92 @@ class PowerToysTests(unittest.TestCase):
         self.assertFalse(self.svc._chkIdle())
         _STATE['idle'] = 30
         self.assertTrue(self.svc._chkIdle())
+        self.assertTrue(self.svc._yieldForUI(manual=False))
+
+    def test_security_hardening_and_anti_flood(self):
+        import base64
+        import io
+        import webserver
+
+        # Peer IP validation rejects public/loopback/invalid IPs and accepts LAN/known peers
+        self.assertFalse(self.svc.sync.is_known_peer_ip('8.8.8.8'))
+        self.assertFalse(self.svc.sync.is_known_peer_ip('127.0.0.1'))
+        self.assertFalse(self.svc.sync.is_known_peer_ip('not-an-ip'))
+        self.assertTrue(self.svc.sync.is_known_peer_ip('192.168.1.50'))
+
+        # Build a minimal handler without binding a socket
+        def make_handler(headers, body=b''):
+            h = object.__new__(webserver.PowerToysHandler)
+            h.headers = headers
+            h.rfile = io.BytesIO(body)
+            h.wfile = io.BytesIO()
+            h.path = '/exec'
+            h.server = types.SimpleNamespace(service=self.svc)
+            h._status = None
+            h._resp_headers = []
+            h.send_response = lambda code: setattr(h, '_status', code)
+            h.send_header = lambda k, v: h._resp_headers.append((k, v))
+            h.end_headers = lambda: None
+            return h
+
+        # SSRF guard: unlisted remote peer is rejected
+        h_ssrf = make_handler({'Host': '192.168.1.10:9095'})
+        with self.assertRaises(RuntimeError):
+            h_ssrf._execute_remote('8.8.8.8', 8080, [{'method': 'JSONRPC.Ping'}])
+
+        # CSRF Origin guard rejects cross-origin POSTs
+        h_csrf = make_handler({'Host': '192.168.1.10:9095', 'Origin': 'http://evil.example'})
+        self.assertFalse(h_csrf._check_origin())
+        h_csrf.do_POST()
+        self.assertEqual(h_csrf._status, 403)
+
+        # Timing-safe Basic Auth
+        _STATE['settings'].update({'WebServer_Auth': True, 'WebServer_User': 'admin', 'WebServer_Pass': 'secret'})
+        good = base64.b64encode(b'admin:secret').decode('ascii')
+        bad = base64.b64encode(b'admin:wrong').decode('ascii')
+        self.assertTrue(make_handler({'Authorization': 'Basic ' + good})._check_auth())
+        self.assertFalse(make_handler({'Authorization': 'Basic ' + bad})._check_auth())
+        _STATE['settings']['WebServer_Auth'] = False
+
+        # Oversized /exec body is rejected with 413
+        h_big = make_handler({'Host': '192.168.1.10:9095', 'Content-Length': str(webserver.MAX_EXEC_BODY + 1)})
+        h_big.do_POST()
+        self.assertEqual(h_big._status, 413)
+
+        # Invalid method name in /exec is rejected with 400
+        payload = json.dumps({'commands': [{'method': 'bad method!'}], 'instances': ['local']}).encode('utf-8')
+        h_bad = make_handler({'Host': '192.168.1.10:9095', 'Content-Length': str(len(payload))}, payload)
+        h_bad.do_POST()
+        self.assertEqual(h_bad._status, 400)
+
+        # PowerToys.* custom schema resolves cleanly instead of 404
+        self.assertEqual(webserver._schema_for('PowerToys.Wake')['params'], [])
+
+        # Credential redaction regex scrubs embedded passwords
+        redacted = webserver._CRED_RE.sub(r'\1***\3', 'smb://user:supersecret@192.168.1.2/share/movie.mkv')
+        self.assertNotIn('supersecret', redacted)
+        self.assertIn('smb://user:***@192.168.1.2/share/movie.mkv', redacted)
+
+        # Drip-feed: _run() queues at most 5 tasks per tick from _tasks['scrapeDirectory']
+        queued = []
+        self.svc._que = lambda func, prio, *args, **kwargs: queued.append((func.__name__, args))
+        self.svc.queue.snapshot = lambda: list(queued)
+        self.svc._tasks['scrapeDirectory'] = {f'smb://nas/tv/Show{i}/' for i in range(12)}
+        self.svc._run()
+        self.assertEqual(len(queued), 5)
+        self.assertEqual(len(self.svc._tasks['scrapeDirectory']), 7)
+
+        # Only one scheduled job runs per _run() cycle
+        queued.clear()
+        self.svc._tasks['scrapeDirectory'].clear()
+        ran = []
+        self.svc.runScraper = lambda *a, **kw: (ran.append('scraper'), True)[1]
+        self.svc.runRefresh = lambda *a, **kw: (ran.append('refresh'), True)[1]
+        self.svc._nextRun = {'runScraper': 0, 'runRefresh': 0}
+        self.svc._lastScheduledJob = 0
+        _STATE['settings'].update({'Scraper_Enabled': True, 'Refresh_Enabled': True, 'Scraper_Interval_HOURS': 1, 'Refresh_Interval_DAYS': 7})
+        self.svc._run()
+        self.assertEqual(ran, ['scraper'])
 
 
 if __name__ == '__main__':

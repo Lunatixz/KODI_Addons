@@ -327,6 +327,26 @@ class PowerToysTests(unittest.TestCase):
         self.svc._run()
         self.assertEqual(ran, ['scraper'])
 
+    def test_peer_backoff_and_textureid(self):
+        # Per-peer backoff holds all entries for an offline peer and clears on addService
+        t = {'ip': '192.168.1.99', 'port': 8080, 'fails': 0, 'next': 0, 'sent_ts': None, 'token': 'sync:1:bed', 'delivered': False}
+        self.svc.sync._deliver(1, 'ScanLibrary', {'path': 'smb://nas/tv/'}, 'bed', t)
+        self.assertGreater(self.svc.sync._peer_backoff[('192.168.1.99', 8080)]['next'], time.time() + 40)
+
+        # texture.recache_missing supports Kodi's 'textureid' field
+        removed = []
+        _STATE['rpc_handler'] = lambda s: (
+            json.dumps({'result': {'textures': [{'textureid': 77, 'cachedurl': '/a/missing.jpg', 'url': 'image://x/'}]}})
+            if 'GetTextures' in s else (removed.append(json.loads(s)['params']['textureid']), json.dumps({'result': 'OK'}))[1]
+        )
+        orig_exists = sys.modules['kodi_six'].xbmcvfs.exists
+        sys.modules['kodi_six'].xbmcvfs.exists = lambda p: False
+        try:
+            self.assertEqual(texture.recache_missing(dry_run=False), 1)
+            self.assertEqual(removed, [77])
+        finally:
+            sys.modules['kodi_six'].xbmcvfs.exists = orig_exists
+
 
 if __name__ == '__main__':
     unittest.main()

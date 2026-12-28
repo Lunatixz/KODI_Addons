@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="service.kodi.powertoys" version="1.4.6" name="Kodi PowerToys" provider-name="Lunatixz">
+<addon id="service.kodi.powertoys" version="1.4.8" name="Kodi PowerToys" provider-name="Lunatixz">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.kodi-six" version="0.1.3.1"/>
@@ -79,6 +79,9 @@ Sync: broadcasts library refresh to network peers (zeroconf discovery) with conf
 Maintenance: scan-error retry, offline-share alerts, context menu actions (clean show/movie, scan folder, health report).
 All destructive operations honor Dry Run, and file deletion is a separate opt-in.</description>
         <news>
+v1.4.8 (2026-12-28)
+- Fix: SyncManager per-peer exponential backoff (60s-30min) and 30s/60s sweeper intervals stop offline peers (e.g. Bedroom Kodi) from being polled every 15s
+- Fix: texture.py now reads Kodi's textureid field (fallback id) and strips leading slashes on cachedurl so recache_missing() and prune() actually remove stale DB rows
 v1.4.6 (2026-12-27)
 - Security: peer allowlist against SSRF/credential leak in /exec and _confirm(), CSRF Origin guard on POSTs, timing-safe Basic Auth, /exec &amp; /api/v1/qr bounds, /log credential redaction, and security headers
 - Perf: anti-flooding scan pacing (10s scan spacing, 5s refresh spacing, UI-activity yielding, drip-fed max-5 batching, 1 scheduled job per cycle with 60s cooldown)
@@ -86,8 +89,6 @@ v1.4.6 (2026-12-27)
 v1.4.5 (2026-12-26)
 - Fix: SystemExit UnboundLocalError &amp; SWIG ref-cycle teardown, VideoInfoScanner SMB scan loop cooldown/backoff, texture image:// URL unwrapping, manual menu actions, _removeEpisode/_removeMovie RPC return checks, and dynamic webserver reload
 - Fix: Container.Refresh cooldown &amp; peer dedup, shared MySQL peer sync with downstream forwarding, multipath:// expansion, Scraper_Interval_HOURS (default 1h), Sync_Manual_Peers, /sync web UI, and unittest suite
-v1.3.7 (2026-10-30)
-- Fix: context menu args schema, submenu layout, peer auth &amp; reachability pings, /now HDR page, and playback deferral
         </news>
     </extension>
 </addon>

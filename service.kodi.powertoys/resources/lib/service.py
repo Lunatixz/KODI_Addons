@@ -437,6 +437,7 @@ class SyncManager:
         self._sweeper_stop = threading.Event()
         self._last_broadcast = 0
         self._lock = threading.Lock()
+        self._peer_backoff = {}  # (ip, port) -> {'fails': int, 'next': float}
         self._local_ip = self._get_local_ip()
         self._local_ips = self._get_local_ips()
         self._ip_check_ts = time.time()
@@ -486,6 +487,7 @@ class SyncManager:
                 self.log('Skipping self: %s:%d' % (ip, port))
                 return
             with self._lock:
+                self._peer_backoff.pop((ip, port), None)
                 if name not in self.peers:
                     self.log('New peer: %s:%d (%s)' % (ip, info.getPort(), info.getServer()))
                 self.peers[name] = {"ip": ip, "host": info.getServer(), "port": info.getPort()}
@@ -622,6 +624,8 @@ class SyncManager:
                 eid = self._seq
                 targets = {}
                 for name, peer in self._known_peers.items():
+                    if name not in self.peers and self._peer_backoff.get((peer['ip'], peer['port']), {}).get('fails', 0) >= 5:
+                        continue
                     token = 'sync:%d:%s' % (eid, name)
                     targets[name] = {'ip': peer['ip'], 'port': peer['port'], 'fails': 0, 'next': 0, 'sent_ts': None, 'token': token, 'delivered': False}
                 self._entries.append({'id': eid, 'msg': msg, 'payload': payload, 'ts': time.time(), 'targets': targets})
@@ -643,7 +647,7 @@ class SyncManager:
 
     def _sweep_loop(self):
         while not self._sweeper_stop.is_set() and not (self.service and self.service.monitor.abortRequested()):
-            wait_s = 15 if self._entries else 30
+            wait_s = 30 if self._entries else 60
             if self._sweeper_stop.wait(wait_s): break
             if not self._entries:
                 continue
@@ -678,7 +682,7 @@ class SyncManager:
                     self.log('Giving up on %s for entry %d (%s) after %d failures' % (name, e['id'], e['msg'], t['fails']), xbmc.LOGWARNING)
                     continue
                 all_done = False
-                if now < t['next']:
+                if now < t['next'] or now < self._peer_backoff.get((t['ip'], t['port']), {}).get('next', 0):
                     continue
                 if t['sent_ts'] and now - t['sent_ts'] <= self.CONFIRM_TIMEOUT:
                     continue  # awaiting ack
@@ -716,13 +720,20 @@ class SyncManager:
                 resp.read()
             with self._lock:
                 t['sent_ts'] = time.time()
+                self._peer_backoff.pop((t['ip'], t['port']), None)
             self.log('%s sent to %s:%s, awaiting confirm (token %s)' % (msg, t['ip'], t['port'], t['token']))
         except Exception as e:
+            now = time.time()
             with self._lock:
                 t['fails'] += 1
-                t['next'] = time.time() + min(15 * (2 ** min(t['fails'], 6)), 900)
+                t['next'] = now + min(60 * (2 ** min(t['fails'] - 1, 5)), 1800)
                 t['sent_ts'] = None
-            self.log('Deliver %s to %s failed: %s' % (msg, name, e), xbmc.LOGWARNING)
+                ep = (t['ip'], t['port'])
+                bp = self._peer_backoff.setdefault(ep, {'fails': 0, 'next': 0})
+                bp['fails'] += 1
+                bp['next'] = now + min(60 * (2 ** min(bp['fails'] - 1, 5)), 1800)
+                pfails = bp['fails']
+            self.log('Deliver %s to %s failed: %s' % (msg, name, e), xbmc.LOGWARNING if pfails <= 2 else xbmc.LOGDEBUG)
             if t['fails'] == 1:  # first failure -> peer may be asleep, try waking it once per entry
                 threading.Thread(target=self._wake_once, daemon=True).start()
 

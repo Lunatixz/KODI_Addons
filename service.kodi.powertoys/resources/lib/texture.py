@@ -77,16 +77,17 @@ def prune(dry_run=True, pause_cb=None, textures=None):
         if pause_cb and idx % 25 == 0 and not pause_cb(): return removed
         if idx % 50 == 49: xbmc.sleep(20)  # yield flash I/O & GIL on SoC systems
         raw_url = tex.get('url') or ''
+        tid = tex.get('textureid') or tex.get('id')
         url = _unwrapImageURL(raw_url)
         if not _isNetworkPath(url): continue
         if url in referenced or raw_url in referenced: continue
         if dry_run:
             tlog('prune [DRY RUN] would remove: %s' % raw_url)
-        elif removeTexture(tex.get('id')):
+        elif tid and removeTexture(tid):
             removed += 1
-            tlog('prune removed texture id %s: %s' % (tex.get('id'), raw_url))
+            tlog('prune removed texture id %s: %s' % (tid, raw_url))
             if delete_files and tex.get('cachedurl'):
-                path = 'special://thumbnails/%s' % tex.get('cachedurl')
+                path = 'special://thumbnails/%s' % tex.get('cachedurl').lstrip('/\\')
                 if xbmcvfs.exists(path):
                     xbmcvfs.delete(path)
                     tlog('prune deleted file: %s' % path)
@@ -101,15 +102,16 @@ def recache_missing(dry_run=True, pause_cb=None, textures=None, removed_ids=None
         if idx % 50 == 49: xbmc.sleep(20)  # yield flash I/O & GIL on SoC systems
         cachedurl = tex.get('cachedurl')
         if not cachedurl: continue
-        path = 'special://thumbnails/%s' % cachedurl
+        tid = tex.get('textureid') or tex.get('id')
+        path = 'special://thumbnails/%s' % cachedurl.lstrip('/\\')
         if xbmcvfs.exists(path): continue
         if dry_run:
             tlog('recache [DRY RUN] would remove stale row: %s' % tex.get('url'))
-        elif removeTexture(tex.get('id')):
+        elif tid and removeTexture(tid):
             removed += 1
             if removed_ids is not None:
-                removed_ids.add(tex.get('id'))
-            tlog('recache removed stale row id %s: %s' % (tex.get('id'), tex.get('url')))
+                removed_ids.add(tid)
+            tlog('recache removed stale row id %s: %s' % (tid, tex.get('url')))
     if dry_run: tlog('recache [DRY RUN] complete')
     return removed
 
@@ -117,7 +119,7 @@ def maintenance(dry_run=True, pause_cb=None):
     textures = getTextures()
     removed_ids = set()
     stale = recache_missing(dry_run=dry_run, pause_cb=pause_cb, textures=textures, removed_ids=removed_ids)
-    surviving = [t for t in textures if t.get('id') not in removed_ids] if removed_ids else textures
+    surviving = [t for t in textures if (t.get('textureid') or t.get('id')) not in removed_ids] if removed_ids else textures
     orphans = prune(dry_run=dry_run, pause_cb=pause_cb, textures=surviving)
     return stale, orphans
 
@@ -127,7 +129,7 @@ def cache_stats():
     for tex in textures:
         cachedurl = tex.get('cachedurl')
         if not cachedurl: continue
-        try:    total += xbmcvfs.Stat('special://thumbnails/%s' % cachedurl).st_size()
+        try:    total += xbmcvfs.Stat('special://thumbnails/%s' % cachedurl.lstrip('/\\')).st_size()
         except: pass
     return len(textures), total
 

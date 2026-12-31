@@ -118,6 +118,6 @@ class GUI(xbmcgui.WindowXMLDialog):
     def prepareImages(self, response):
         if 'images' in response:
             for img in response['images']: 
-                liz = xbmcgui.ListItem('"%s"'%(img.get('title')),offscreen=True)
+                liz = xbmcgui.ListItem('"%s"'%(img.get('copyright') or img.get('title')),offscreen=True)
                 liz.setArt({'thumb':'%s%s'%(BASE_URL,img['url'])})
                 yield liz
